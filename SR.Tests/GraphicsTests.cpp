@@ -1334,6 +1334,91 @@ TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
 #endif
 }
 
+TEST_CASE("a comparison sample can pick the level by gradient", "[gfx][image]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagesamplecd.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the comparison gradient fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    options.userDataFromPush = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // image_sample_c_d is the comparison form with gradients: coordinates, the
+    // depth reference and the four gradient components.
+    std::size_t withGradient = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageSample))
+                    continue;
+                const auto* access = instruction.payload != SR::IL::NoPayload
+                                         ? std::get_if<SR::IL::ImageAccessDesc>(
+                                               &module->payloads.Get(instruction.payload))
+                                         : nullptr;
+                REQUIRE(access != nullptr);
+                REQUIRE(access->sampleMode == 4u);
+                REQUIRE(access->binding == 9u);
+                REQUIRE(access->samplerBinding == 24u);
+                REQUIRE(instruction.operands.size() == 7u);
+                ++withGradient;
+            }
+        }
+    }
+    REQUIRE(withGradient == 8u); // four components for each of the two samples
+
+    // The interpreter models one level whose texel is 0.5, so 0.7 compares false
+    // in both samples there; the gradient's level is the device's business and
+    // tests/images.ps1 requires it.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.imageExtents[9] = {4, 4};
+    const std::uint64_t texel = (static_cast<std::uint64_t>(9) << 40);
+    executionOptions.images[texel] = {0x3F000000u, 0x3F000000u, 0x3F000000u, 0x3F000000u};
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    const auto word = [&](std::uint32_t index) {
+        const auto found = execution->buffer.find(index);
+        return found == execution->buffer.end() ? 0u : found->second;
+    };
+    REQUIRE(word(0) == 0u);
+    REQUIRE(word(1) == 0u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a comparison sample can pick the level it compares", "[gfx][image]")
 {
 #if !defined(SR_CORPUS_ROOT)

@@ -3213,7 +3213,8 @@ private:
                     // and the texel, 0.0 otherwise. The level is explicit so a
                     // compute stage needs no derivative group.
                     // Three operands carry the reference alone; four add a level.
-                    if (instruction.operands.size() != 3 && instruction.operands.size() != 4)
+                    if (instruction.operands.size() != 3 && instruction.operands.size() != 4 &&
+                        instruction.operands.size() != 7)
                         return std::unexpected(EmitError("SR-SPV-124",
                                                          "a comparison sample needs a depth reference",
                                                          instruction.sourcePc));
@@ -3224,23 +3225,46 @@ private:
                     const std::uint32_t referenceFloat = NewId();
                     Op(OpBitcast, {m_imageVec4Element, referenceFloat, *reference});
 
-                    // image_sample_c_l adds the level after the reference; the
-                    // plain comparison samples level zero.
-                    std::uint32_t levelId = m_imageZeroLod;
-                    if (instruction.operands.size() == 4)
-                    {
-                        const auto level = ValueId(function, instruction.operands[3]);
-                        if (!level)
-                            return std::unexpected(
-                                EmitError("SR-SPV-125", "invalid comparison sample level", instruction.sourcePc));
-                        levelId = NewId();
-                        Op(OpBitcast, {m_imageVec4Element, levelId, *level});
-                    }
-
+                    // image_sample_c_l adds the level after the reference and
+                    // image_sample_c_d adds the gradient pair; the plain
+                    // comparison samples level zero.
                     const std::uint32_t texel = NewId();
-                    Op(OpImageSampleDrefExplicitLod,
-                       {m_imageVec4Element, texel, sampledObject, floatCoordinate, referenceFloat,
-                        2 /* Lod */, levelId});
+                    if (instruction.operands.size() == 7)
+                    {
+                        std::array<std::uint32_t, 4> gradient{};
+                        for (std::size_t index = 0; index < gradient.size(); ++index)
+                        {
+                            const auto value = ValueId(function, instruction.operands[3 + index]);
+                            if (!value)
+                                return std::unexpected(
+                                    EmitError("SR-SPV-126", "invalid comparison gradient", instruction.sourcePc));
+                            gradient[index] = NewId();
+                            Op(OpBitcast, {m_imageVec4Element, gradient[index], *value});
+                        }
+                        const std::uint32_t dx = NewId();
+                        Op(OpCompositeConstruct, {m_imageVec2f, dx, gradient[0], gradient[1]});
+                        const std::uint32_t dy = NewId();
+                        Op(OpCompositeConstruct, {m_imageVec2f, dy, gradient[2], gradient[3]});
+                        Op(OpImageSampleDrefExplicitLod,
+                           {m_imageVec4Element, texel, sampledObject, floatCoordinate, referenceFloat,
+                            4 /* Grad */, dx, dy});
+                    }
+                    else
+                    {
+                        std::uint32_t levelId = m_imageZeroLod;
+                        if (instruction.operands.size() == 4)
+                        {
+                            const auto level = ValueId(function, instruction.operands[3]);
+                            if (!level)
+                                return std::unexpected(EmitError(
+                                    "SR-SPV-125", "invalid comparison sample level", instruction.sourcePc));
+                            levelId = NewId();
+                            Op(OpBitcast, {m_imageVec4Element, levelId, *level});
+                        }
+                        Op(OpImageSampleDrefExplicitLod,
+                           {m_imageVec4Element, texel, sampledObject, floatCoordinate, referenceFloat,
+                            2 /* Lod */, levelId});
+                    }
 
                     const IL::ValueId resultValue = instruction.results[0];
                     const auto resultType = EmitType(function.values[resultValue].type);

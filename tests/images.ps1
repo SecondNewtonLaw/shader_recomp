@@ -113,3 +113,26 @@ if ($levelWords.Count -lt 2 -or $levelWords[0] -ne "1065353216" -or $levelWords[
 }
 
 Write-Host "PASS: image_sample_c_l compared the same 0.7 reference as true at level 1 (0.9) and false at level 0 (0.5)"
+
+# image_sample_c_d picks the level from its gradient pair. A gradient of 0.5
+# texels per unit over a 4x4 level 0 is LOD 1 (the 0.9 surface), zero gradients
+# stay at level 0 (0.5), and the same reference of 0.7 flips between them.
+$gradientFixture = Join-Path $root "tests/corpus/gfx1030/imagesamplecd.hsaco"
+$gradientTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imagesamplecd.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --spirv $gradientTranslated $gradientFixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the comparison gradient fixture did not translate"
+    exit 1
+}
+$gradientRun = & $vkrun $gradientTranslated 2 --vsharp 0 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the comparison gradient fixture did not run: $gradientRun"
+    exit 1
+}
+$gradientWords = @((($gradientRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($gradientWords.Count -lt 2 -or $gradientWords[0] -ne "1065353216" -or $gradientWords[1] -ne "0") {
+    Write-Host "FAIL: expected gradient LOD 1 true then zero gradient false (1065353216 0), got '$($gradientWords -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: image_sample_c_d let the gradient select level 1 (true) and level 0 (false) for one reference"

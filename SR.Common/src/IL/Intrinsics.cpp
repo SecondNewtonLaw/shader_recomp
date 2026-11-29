@@ -88,7 +88,10 @@ constexpr std::array<IntrinsicSpec, static_cast<std::size_t>(IntrinsicId::Count)
     Make(IntrinsicId::ImageStore, "image.store", 6, 6, 0, 0, Effect::WriteMemory),
     // The optional operands are a level (one value) or the four gradient
     // components (image_sample_d).
-    Make(IntrinsicId::ImageSample, "image.sample", 2, 6, 1, 1, Effect::ReadMemory),
+    // Two coordinates plus, depending on the form: a level or a bias, or a
+    // gradient pair (four), and for a comparison sample the depth reference with
+    // either of those (up to seven in total).
+    Make(IntrinsicId::ImageSample, "image.sample", 2, 7, 1, 1, Effect::ReadMemory),
     Make(IntrinsicId::ImageQuerySize, "image.query-size", 0, 0, 1, 1, Effect::ReadMemory),
     Make(IntrinsicId::ImageQueryLod, "image.query-lod", 2, 2, 1, 1, Effect::ReadMemory),
     Make(IntrinsicId::ImageGather, "image.gather", 2, 2, 1, 1, Effect::ReadMemory),

@@ -3876,7 +3876,8 @@ private:
             instruction.op != Op::ImageStore && instruction.op != Op::ImageSample &&
             instruction.op != Op::ImageSampleL && instruction.op != Op::ImageSampleLz &&
             instruction.op != Op::ImageSampleB && instruction.op != Op::ImageSampleC &&
-            instruction.op != Op::ImageSampleCL && instruction.op != Op::ImageSampleD &&
+            instruction.op != Op::ImageSampleCL && instruction.op != Op::ImageSampleCD &&
+            instruction.op != Op::ImageSampleD &&
             instruction.op != Op::ImageGetResinfo &&
             instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 && !atomicKind)
         {
@@ -3926,11 +3927,13 @@ private:
         const bool sampled = instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleL ||
                              instruction.op == Op::ImageSampleLz || instruction.op == Op::ImageSampleB ||
                              instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
-                             instruction.op == Op::ImageSampleD || instruction.op == Op::ImageGather4;
+                             instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
+                             instruction.op == Op::ImageGather4;
         // A comparison sample reads the depth surface through a comparison
         // sampler; the test ABI keeps those in their own banks.
-        const bool compareSample =
-            instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL;
+        const bool compareSample = instruction.op == Op::ImageSampleC ||
+                                   instruction.op == Op::ImageSampleCL ||
+                                   instruction.op == Op::ImageSampleCD;
         std::uint32_t binding = 0;
         for (std::size_t i = 0; i < m_imageBindings.size(); ++i)
         {
@@ -4061,7 +4064,8 @@ private:
                                 : instruction.op == Op::ImageSampleD ? 2u
                                 : instruction.op == Op::ImageSampleB ? 3u
                                 : instruction.op == Op::ImageSampleC ||
-                                          instruction.op == Op::ImageSampleCL
+                                          instruction.op == Op::ImageSampleCL ||
+                                          instruction.op == Op::ImageSampleCD
                                       ? 4u
                                       : 0u;
             const IL::PayloadId payload = m_module.payloads.Add(access);
@@ -4073,7 +4077,7 @@ private:
                 instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleLz ||
                 instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
                 instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
-                instruction.op == Op::ImageSampleD)
+                instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD)
             {
                 std::vector<IL::ValueId> coordinates{*x, *y};
                 if (instruction.op == Op::ImageSampleD)
@@ -4091,7 +4095,8 @@ private:
                     }
                 }
                 if (instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
-                    instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL)
+                    instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
+                    instruction.op == Op::ImageSampleCD)
                 {
                     // The third address dword is the level, the bias, or the depth
                     // reference; image_sample_c_l carries the depth reference
@@ -4113,6 +4118,21 @@ private:
                         if (!fourthValue)
                             return std::unexpected(fourthValue.error());
                         coordinates.push_back(*fourthValue);
+                    }
+                    // image_sample_c_d follows the reference with the gradient
+                    // pair: dx.xy then dy.xy, the same layout the plain gradient
+                    // sample uses.
+                    if (instruction.op == Op::ImageSampleCD)
+                    {
+                        for (std::uint32_t index = 3; index < 7; ++index)
+                        {
+                            Operand component = *vaddrOperand;
+                            component.value += index;
+                            const auto value = ReadBits(component, instruction.pc);
+                            if (!value)
+                                return std::unexpected(value.error());
+                            coordinates.push_back(*value);
+                        }
                     }
                 }
                 const IL::ValueId value = m_builder.IntrinsicValue(
