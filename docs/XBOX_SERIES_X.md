@@ -261,12 +261,21 @@ Each phase ends with something executable, not with a table entry.
    by the packing: a *plain* `buffer_load_format_xy` of a 16_16_FLOAT surface
    (unified code 29) returns 512.0 for a field holding 2.0, while the same surface
    stores correctly (the typed store writes 0x43004000 for the pair 2.0 and 3.5).
-   So `ConvertBufferComponent`'s 16-bit float path is wrong on the load side and
-   no fixture had exercised it - the typed-buffer loads that were verified used
-   8_8_8_8_UNORM and 16_16_16_16_UNORM. The d16 lift was written, measured against
-   this and reverted; the next step is the small fixture that isolates the f16
-   field load (a 16_16_FLOAT surface read by the plain `_xy` form) and the fix in
-   the converter.. The numbers say the lifter covers 86% of what the
+   So the 16-bit float path is wrong on the load side and no fixture had exercised
+   it - the typed-buffer loads that were verified used 8_8_8_8_UNORM and
+   16_16_16_16_UNORM.
+   A hand-emulated widening was then written to replace the conversion (rebase the
+   exponent, move the ten mantissa bits, select the zero and non-finite cases) and
+   the device still returned 512.0. The emitted chain is provably 2.0: the field is
+   `And(load, 0xFFFF)` of a word the same run reads back as 0x43004000, the
+   exponent `And(LShr(field, 10), 31)` is 16, and `16 + 112 << 23` is 0x40000000,
+   with the constants 0x8000, 31, 10, 0x3FF, 13, 23, 112 and 0x7F800000 all present
+   in the pool. Since 512.0 is 0x44000000, the device behaves as if the field were
+   0x6000 - an exponent of 24 rather than 16 - which no step of the emitted code can
+   produce from 0x43004000. The emulation was reverted rather than shipped
+   unexplained. The next probe stores the intermediate field, exponent and biased
+   exponent to the test buffer, so the first instruction the driver computes
+   differently is named instead of inferred.. The numbers say the lifter covers 86% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
    when its body does more than report the instruction unlifted: the test is
    whether the first statement is an error return, so a body that lifts and
