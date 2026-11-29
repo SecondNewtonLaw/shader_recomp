@@ -194,6 +194,7 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
     result.values.assign(function.values.size(), 0);
     result.buffer = options.testBuffer;
     result.local = options.localMemory;
+    result.device = options.deviceMemory;
 
     for (std::size_t i = 0; i < function.values.size(); ++i)
     {

@@ -1362,7 +1362,10 @@ TEST_CASE("buffer atomics return the value they replaced", "[gfx][buffers]")
     REQUIRE(module.has_value());
     REQUIRE(SR::IL::VerifyModule(*module).has_value());
 
-    const auto execution = SR::IL::Interpret(*module);
+    // The initial word comes from the harness, the way the device run seeds it.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.deviceMemory[0] = 10;
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
     std::string executionError;
     if (!execution)
         executionError = SR::ToString(execution.error());
