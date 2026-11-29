@@ -3875,7 +3875,8 @@ private:
         if (instruction.op != Op::ImageLoad &&
             instruction.op != Op::ImageStore && instruction.op != Op::ImageSample &&
             instruction.op != Op::ImageSampleL && instruction.op != Op::ImageSampleLz &&
-            instruction.op != Op::ImageSampleB && instruction.op != Op::ImageSampleD &&
+            instruction.op != Op::ImageSampleB && instruction.op != Op::ImageSampleC &&
+            instruction.op != Op::ImageSampleD &&
             instruction.op != Op::ImageGetResinfo &&
             instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 && !atomicKind)
         {
@@ -3924,7 +3925,11 @@ private:
         // the sampler.
         const bool sampled = instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleL ||
                              instruction.op == Op::ImageSampleLz || instruction.op == Op::ImageSampleB ||
-                             instruction.op == Op::ImageSampleD || instruction.op == Op::ImageGather4;
+                             instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleD ||
+                             instruction.op == Op::ImageGather4;
+        // A comparison sample reads the depth surface through a comparison
+        // sampler; the test ABI keeps those in their own banks.
+        const bool compareSample = instruction.op == Op::ImageSampleC;
         std::uint32_t binding = 0;
         for (std::size_t i = 0; i < m_imageBindings.size(); ++i)
         {
@@ -3936,11 +3941,15 @@ private:
             const std::uint32_t kindCount = static_cast<std::uint32_t>(std::count_if(
                 m_imageBindings.begin(), m_imageBindings.end(),
                 [sampled](const ImageBinding& entry) { return entry.sampled == sampled; }));
-            binding = (sampled ? 8u : 1u) + kindCount;
+            // The depth surface starts at 9, so its sampler bank is offset from
+            // 9 rather than from the colour image's 8 - otherwise the sampler
+            // would land on a binding the descriptor set does not have.
+            binding = compareSample ? 9u + kindCount : (sampled ? 8u + kindCount : 1u + kindCount);
             m_imageBindings.push_back(ImageBinding{srsrc, binding, sampled});
         }
 
-        const std::uint32_t samplerBinding = sampled ? 16 + (binding - 8) : 0;
+        const std::uint32_t samplerBinding =
+            !sampled ? 0u : (compareSample ? 24u + (binding - 9) : 16u + (binding - 8));
 
         // A null descriptor is a common way to say "no surface": treat the
         // access as reading zero rather than faulting.
@@ -4050,6 +4059,7 @@ private:
             access.sampleMode = instruction.op == Op::ImageSampleL   ? 1u
                                 : instruction.op == Op::ImageSampleD ? 2u
                                 : instruction.op == Op::ImageSampleB ? 3u
+                                : instruction.op == Op::ImageSampleC ? 4u
                                                                      : 0u;
             const IL::PayloadId payload = m_module.payloads.Add(access);
 
@@ -4059,7 +4069,7 @@ private:
             if (instruction.op == Op::ImageLoad ||
                 instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleLz ||
                 instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
-                instruction.op == Op::ImageSampleD)
+                instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleD)
             {
                 std::vector<IL::ValueId> coordinates{*x, *y};
                 if (instruction.op == Op::ImageSampleD)
@@ -4076,9 +4086,11 @@ private:
                         coordinates.push_back(*value);
                     }
                 }
-                if (instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB)
+                if (instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
+                    instruction.op == Op::ImageSampleC)
                 {
-                    // The level (or the bias) is the third address dword.
+                    // The level, the bias or the depth reference - whichever the
+                    // form takes - is the third address dword.
                     Operand level = *vaddrOperand;
                     level.value += 2;
                     const auto levelValue = ReadBits(level, instruction.pc);

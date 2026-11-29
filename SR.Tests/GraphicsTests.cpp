@@ -1334,6 +1334,90 @@ TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
 #endif
 }
 
+TEST_CASE("a comparison sample returns the comparison", "[gfx][image]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagesamplec.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the comparison sample fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    options.userDataFromPush = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // The comparison travels as sample mode 4, reads the depth surface at
+    // binding 9 and the comparison sampler at 24: the surface bank and the
+    // sampler bank are offset from 9 and 24 because the colour image owns 8/16.
+    std::size_t compared = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageSample))
+                    continue;
+                const auto* access = instruction.payload != SR::IL::NoPayload
+                                         ? std::get_if<SR::IL::ImageAccessDesc>(
+                                               &module->payloads.Get(instruction.payload))
+                                         : nullptr;
+                REQUIRE(access != nullptr);
+                REQUIRE(access->sampleMode == 4u);
+                REQUIRE(access->binding == 9u);
+                REQUIRE(access->samplerBinding == 24u);
+                ++compared;
+            }
+        }
+    }
+    REQUIRE(compared == 8u); // four components for each of the two samples
+
+    // The interpreter models the same "less" comparison against its own texel.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.imageExtents[9] = {4, 4};
+    const std::uint64_t texel = (static_cast<std::uint64_t>(9) << 40);
+    executionOptions.images[texel] = {0x3F000000u, 0x3F000000u, 0x3F000000u, 0x3F000000u};
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    const auto word = [&](std::uint32_t index) {
+        const auto found = execution->buffer.find(index);
+        return found == execution->buffer.end() ? 0u : found->second;
+    };
+    // 0.25 below 0.5 compares true; 0.75 above it compares false.
+    REQUIRE(word(0) == 0x3F800000u);
+    REQUIRE(word(1) == 0u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a biased sample carries its bias", "[gfx][image]")
 {
 #if !defined(SR_CORPUS_ROOT)
@@ -1507,10 +1591,10 @@ TEST_CASE("a decoded image variant is refused by name", "[gfx][image]")
 #if !defined(SR_CORPUS_ROOT)
     SUCCEED("SR_CORPUS_ROOT is not defined");
 #else
-    const auto bytes = ReadFile(Fixture("imagesamplec.hsaco"));
+    const auto bytes = ReadFile(Fixture("imagesamplecl.hsaco"));
     if (bytes.empty())
     {
-        SUCCEED("the comparison sample fixture is not present");
+        SUCCEED("the clamped sample fixture is not present");
         return;
     }
 
@@ -1526,7 +1610,7 @@ TEST_CASE("a decoded image variant is refused by name", "[gfx][image]")
     // The whole image table is decoded now, so a variant the model does not
     // carry is named instead of being reported as an unknown opcode.
     INFO(SR::ToString(module.error()));
-    REQUIRE(module.error().message.find("image_sample_c") != std::string::npos);
+    REQUIRE(module.error().message.find("image_sample_cl") != std::string::npos);
 #endif
 }
 

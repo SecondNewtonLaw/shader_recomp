@@ -415,6 +415,71 @@ int main(int argc, char** argv)
         fill(1, imageExtent / 2, 101.0f);
     }
 
+    // A compare sampler needs a surface whose format supports depth comparison,
+    // which RGBA32F does not report. The comparison fixtures sample this D32
+    // image instead; every texel holds 0.5, so a reference below it compares true
+    // and one above it compares false.
+    VkImageCreateInfo depthInfo{};
+    depthInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    depthInfo.imageType = VK_IMAGE_TYPE_2D;
+    depthInfo.format = VK_FORMAT_D32_SFLOAT;
+    depthInfo.extent = {imageExtent, imageExtent, 1};
+    depthInfo.mipLevels = 1;
+    depthInfo.arrayLayers = 1;
+    depthInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    depthInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    depthInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    depthInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImage depthImage = VK_NULL_HANDLE;
+    if (vkCreateImage(device.logical, &depthInfo, nullptr, &depthImage) != VK_SUCCESS)
+    {
+        std::cerr << "cannot create the depth image\n";
+        return 1;
+    }
+
+    VkMemoryRequirements depthRequirements{};
+    vkGetImageMemoryRequirements(device.logical, depthImage, &depthRequirements);
+    std::uint32_t depthMemoryType = 0xFFFFFFFFu;
+    for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i)
+    {
+        const VkMemoryPropertyFlags flags = memoryProperties.memoryTypes[i].propertyFlags;
+        if ((depthRequirements.memoryTypeBits & (1u << i)) != 0 &&
+            (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0)
+        {
+            depthMemoryType = i;
+            break;
+        }
+    }
+    if (depthMemoryType == 0xFFFFFFFFu)
+    {
+        std::cerr << "no device-local memory type for the depth image\n";
+        return 1;
+    }
+    VkMemoryAllocateInfo depthAllocate{};
+    depthAllocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    depthAllocate.allocationSize = depthRequirements.size;
+    depthAllocate.memoryTypeIndex = depthMemoryType;
+    VkDeviceMemory depthMemory = VK_NULL_HANDLE;
+    if (vkAllocateMemory(device.logical, &depthAllocate, nullptr, &depthMemory) != VK_SUCCESS)
+    {
+        std::cerr << "cannot allocate the depth image\n";
+        return 1;
+    }
+    vkBindImageMemory(device.logical, depthImage, depthMemory, 0);
+
+    VkImageViewCreateInfo depthViewInfo{};
+    depthViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    depthViewInfo.image = depthImage;
+    depthViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    depthViewInfo.format = VK_FORMAT_D32_SFLOAT;
+    depthViewInfo.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    VkImageView depthView = VK_NULL_HANDLE;
+    if (vkCreateImageView(device.logical, &depthViewInfo, nullptr, &depthView) != VK_SUCCESS)
+    {
+        std::cerr << "cannot create the depth view\n";
+        return 1;
+    }
+
     VkImageViewCreateInfo imageViewInfo{};
     imageViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     imageViewInfo.image = image;
@@ -445,16 +510,29 @@ int main(int argc, char** argv)
     sampledBinding.descriptorCount = 1;
     sampledBinding.stageFlags = shaderStage;
 
+    VkDescriptorSetLayoutBinding depthBinding{};
+    depthBinding.binding = 9;
+    depthBinding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    depthBinding.descriptorCount = 1;
+    depthBinding.stageFlags = shaderStage;
+
     VkDescriptorSetLayoutBinding samplerBinding{};
     samplerBinding.binding = 16;
     samplerBinding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
     samplerBinding.descriptorCount = 1;
     samplerBinding.stageFlags = shaderStage;
 
-    const VkDescriptorSetLayoutBinding bindings[] = {binding, imageBinding, sampledBinding, samplerBinding};
+    VkDescriptorSetLayoutBinding compareSamplerBinding{};
+    compareSamplerBinding.binding = 24;
+    compareSamplerBinding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    compareSamplerBinding.descriptorCount = 1;
+    compareSamplerBinding.stageFlags = shaderStage;
+
+    const VkDescriptorSetLayoutBinding bindings[] = {binding, imageBinding, sampledBinding, depthBinding,
+                                                     samplerBinding, compareSamplerBinding};
     VkDescriptorSetLayoutCreateInfo setLayoutInfo{};
     setLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    setLayoutInfo.bindingCount = 4;
+    setLayoutInfo.bindingCount = 6;
     setLayoutInfo.pBindings = bindings;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     vkCreateDescriptorSetLayout(device.logical, &setLayoutInfo, nullptr, &setLayout);
@@ -465,9 +543,9 @@ int main(int argc, char** argv)
     poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     poolSizes[1].descriptorCount = 1;
     poolSizes[2].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    poolSizes[2].descriptorCount = 1;
+    poolSizes[2].descriptorCount = 2; // the colour image and the depth one
     poolSizes[3].type = VK_DESCRIPTOR_TYPE_SAMPLER;
-    poolSizes[3].descriptorCount = 1;
+    poolSizes[3].descriptorCount = 2; // the plain sampler and the comparison one
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -522,6 +600,18 @@ int main(int argc, char** argv)
     sampledWrite.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     sampledWrite.pImageInfo = &sampledDescriptor;
 
+    VkDescriptorImageInfo depthDescriptor{};
+    depthDescriptor.imageView = depthView;
+    depthDescriptor.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+
+    VkWriteDescriptorSet depthWrite{};
+    depthWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    depthWrite.dstSet = descriptorSet;
+    depthWrite.dstBinding = 9;
+    depthWrite.descriptorCount = 1;
+    depthWrite.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    depthWrite.pImageInfo = &depthDescriptor;
+
     VkSamplerCreateInfo samplerInfo{};
     samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     samplerInfo.magFilter = VK_FILTER_NEAREST;
@@ -548,8 +638,32 @@ int main(int argc, char** argv)
     samplerWrite.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
     samplerWrite.pImageInfo = &samplerDescriptor;
 
-    const VkWriteDescriptorSet writes[] = {write, imageWrite, sampledWrite, samplerWrite};
-    vkUpdateDescriptorSets(device.logical, 4, writes, 0, nullptr);
+    // The comparison sampler compares the depth reference against the texel with
+    // "less", which the interpreter model mirrors.
+    VkSamplerCreateInfo compareInfo = samplerInfo;
+    compareInfo.compareEnable = VK_TRUE;
+    compareInfo.compareOp = VK_COMPARE_OP_LESS;
+    VkSampler compareSampler = VK_NULL_HANDLE;
+    if (vkCreateSampler(device.logical, &compareInfo, nullptr, &compareSampler) != VK_SUCCESS ||
+        compareSampler == VK_NULL_HANDLE)
+    {
+        std::cerr << "cannot create the comparison sampler\n";
+        return 1;
+    }
+
+    VkDescriptorImageInfo compareDescriptor{};
+    compareDescriptor.sampler = compareSampler;
+
+    VkWriteDescriptorSet compareWrite{};
+    compareWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    compareWrite.dstSet = descriptorSet;
+    compareWrite.dstBinding = 24;
+    compareWrite.descriptorCount = 1;
+    compareWrite.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    compareWrite.pImageInfo = &compareDescriptor;
+
+    const VkWriteDescriptorSet writes[] = {write, imageWrite, sampledWrite, depthWrite, samplerWrite, compareWrite};
+    vkUpdateDescriptorSets(device.logical, 6, writes, 0, nullptr);
 
     VkShaderModuleCreateInfo moduleInfo{};
     moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -699,6 +813,37 @@ int main(int argc, char** argv)
                          nullptr,
                          1,
                          &toGeneral);
+    // The depth surface is cleared on the device: a linear D32 image is not a
+    // sampling format on every driver, and sampling an image still in UNDEFINED
+    // layout is undefined behaviour rather than a validation slip.
+    VkImageMemoryBarrier depthToClear = toGeneral;
+    depthToClear.image = depthImage;
+    depthToClear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depthToClear.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    depthToClear.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    depthToClear.srcAccessMask = 0;
+    depthToClear.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &depthToClear);
+
+    VkClearDepthStencilValue depthValue{};
+    depthValue.depth = 0.5f;
+    const VkImageSubresourceRange depthRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    vkCmdClearDepthStencilImage(command, depthImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &depthValue, 1,
+                                &depthRange);
+
+    VkImageMemoryBarrier depthToShader = toGeneral;
+    depthToShader.image = depthImage;
+    depthToShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    depthToShader.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    depthToShader.subresourceRange = depthRange;
+    depthToShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    depthToShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         meshPipeline ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT
+                                      : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &depthToShader);
+
     const VkPipelineBindPoint bindPoint =
         meshPipeline ? VK_PIPELINE_BIND_POINT_GRAPHICS : VK_PIPELINE_BIND_POINT_COMPUTE;
     vkCmdBindPipeline(command, bindPoint, pipeline);

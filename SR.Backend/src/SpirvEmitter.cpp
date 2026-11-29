@@ -54,6 +54,7 @@ enum SpvOp : std::uint16_t
     OpSampledImage = 86,
     OpImageSampleImplicitLod = 87,
     OpImageSampleExplicitLod = 88,
+    OpImageSampleDrefExplicitLod = 90,
     OpImageRead = 98,
     OpImageWrite = 99,
     OpImageTexelPointer = 60,
@@ -3199,6 +3200,42 @@ private:
                         (resultValue < m_valueIds.size() && m_valueIds[resultValue] != 0) ? m_valueIds[resultValue]
                                                                                         : NewId();
                     Op(OpBitcast, {*resultType, resultId, component});
+                    m_valueIds[resultValue] = resultId;
+                    if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
+                        Op(OpStore, {m_spillVars[resultValue], resultId});
+                    return {};
+                }
+
+                if (access->sampleMode == 4u)
+                {
+                    // A comparison sample returns a scalar: 1.0 when the
+                    // sampler's compare operation holds for the depth reference
+                    // and the texel, 0.0 otherwise. The level is explicit so a
+                    // compute stage needs no derivative group.
+                    if (instruction.operands.size() != 3)
+                        return std::unexpected(EmitError("SR-SPV-124",
+                                                         "a comparison sample needs a depth reference",
+                                                         instruction.sourcePc));
+                    const auto reference = ValueId(function, instruction.operands[2]);
+                    if (!reference)
+                        return std::unexpected(
+                            EmitError("SR-SPV-124", "invalid depth reference", instruction.sourcePc));
+                    const std::uint32_t referenceFloat = NewId();
+                    Op(OpBitcast, {m_imageVec4Element, referenceFloat, *reference});
+
+                    const std::uint32_t texel = NewId();
+                    Op(OpImageSampleDrefExplicitLod,
+                       {m_imageVec4Element, texel, sampledObject, floatCoordinate, referenceFloat,
+                        2 /* Lod */, m_imageZeroLod});
+
+                    const IL::ValueId resultValue = instruction.results[0];
+                    const auto resultType = EmitType(function.values[resultValue].type);
+                    if (!resultType)
+                        return std::unexpected(resultType.error());
+                    const std::uint32_t resultId =
+                        (resultValue < m_valueIds.size() && m_valueIds[resultValue] != 0) ? m_valueIds[resultValue]
+                                                                                         : NewId();
+                    Op(OpBitcast, {*resultType, resultId, texel});
                     m_valueIds[resultValue] = resultId;
                     if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
                         Op(OpStore, {m_spillVars[resultValue], resultId});

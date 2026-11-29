@@ -67,3 +67,26 @@ for ($i = 0; $i -lt $expected.Count; ++$i) {
 }
 
 Write-Host "PASS: image_sample_b with bias 1.0 selected level 1 (101, 102) while the plain sample stayed at level 0 (1)"
+
+# image_sample_c compares a depth reference against the sampled texel through the
+# harness comparison sampler. The depth surface holds 0.5, so 0.25 must compare
+# true and 0.75 false: a dropped reference would return one value twice.
+$compareFixture = Join-Path $root "tests/corpus/gfx1030/imagesamplec.hsaco"
+$compareTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imagesamplec.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --spirv $compareTranslated $compareFixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the comparison sample fixture did not translate"
+    exit 1
+}
+$compareRun = & $vkrun $compareTranslated 2 --vsharp 0 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the comparison sample fixture did not run: $compareRun"
+    exit 1
+}
+$compareWords = @((($compareRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($compareWords.Count -lt 2 -or $compareWords[0] -ne "1065353216" -or $compareWords[1] -ne "0") {
+    Write-Host "FAIL: expected 1.0 then 0.0 (1065353216 0), got '$($compareWords -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: image_sample_c compared 0.25 below the 0.5 surface (1.0) and 0.75 above it (0.0)"

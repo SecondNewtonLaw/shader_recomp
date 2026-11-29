@@ -198,16 +198,32 @@ int main(int argc, char** argv)
     sampledBinding.descriptorCount = 1;
     sampledBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
+    // The depth surface a comparison sample reads, and the comparison sampler:
+    // the probe mirrors the runner's descriptor ABI, and a module that declares a
+    // binding the layout lacks cannot create a pipeline.
+    VkDescriptorSetLayoutBinding depthBinding{};
+    depthBinding.binding = 9;
+    depthBinding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    depthBinding.descriptorCount = 1;
+    depthBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
     VkDescriptorSetLayoutBinding samplerBinding{};
     samplerBinding.binding = 16;
     samplerBinding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
     samplerBinding.descriptorCount = 1;
     samplerBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
-    const VkDescriptorSetLayoutBinding bindings[] = {binding, imageBinding, sampledBinding, samplerBinding};
+    VkDescriptorSetLayoutBinding compareSamplerBinding{};
+    compareSamplerBinding.binding = 24;
+    compareSamplerBinding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    compareSamplerBinding.descriptorCount = 1;
+    compareSamplerBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+    const VkDescriptorSetLayoutBinding bindings[] = {binding, imageBinding, sampledBinding, depthBinding,
+                                                     samplerBinding, compareSamplerBinding};
     VkDescriptorSetLayoutCreateInfo setLayoutInfo{};
     setLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    setLayoutInfo.bindingCount = 4;
+    setLayoutInfo.bindingCount = 6;
     setLayoutInfo.pBindings = bindings;
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     vkCreateDescriptorSetLayout(logical, &setLayoutInfo, nullptr, &setLayout);

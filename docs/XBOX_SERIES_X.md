@@ -167,8 +167,8 @@ optimisation, not the contract.
 | ISA lift | ALU, compare, conversion, branch, scalar, buffer/global/flat/scratch memory, `v_interp_p1/p2/mov`, `exp` (including `exp prim`), wave ballots, image load/store/sample through T#/S#, typed buffers for raw 32-bit formats | converting typed-buffer formats, NGG, matrices |
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
-| Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` and the bias of `image_sample_b`, proved against a two-level image; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), the comparison sample forms, descriptor formats |
-| Verification | `tests/sweep.ps1`: 112 of 115 fixtures translated and driver-accepted, three refused by design; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` and the comparison of `image_sample_c`, proved against a two-level image and a depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
+| Verification | `tests/sweep.ps1`: 113 of 116 fixtures translated and driver-accepted, three refused by design; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 885 of its 1031 decoded opcodes (of 1149 in the
-   XML), gfx1030 885 of 1031 (of 1153), gfx1200 1495 of 1729 decoded (the
+   count beside it: gfx10 lifts 886 of its 1031 decoded opcodes (of 1149 in the
+   XML), gfx1030 886 of 1031 (of 1153), gfx1200 1496 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    and VOPC compare forms). The numbers say the lifter covers 86% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
@@ -268,42 +268,23 @@ Each phase ends with something executable, not with a table entry.
    Limitation: exactly one primitive, position only, and the declared sizes are
    pipeline state from `--mesh` and `LiftOptions` because an NGG program does
    not encode them.
-10. **Comparison sampling (blocked on the driver).** `image_sample_c` is decoded
-   and refused by name. Lifting it needs a comparison sampler, and the model is
-   laid out for one: the test ABI keeps plain samplers at binding 16 and a
-   comparison bank at 24, the depth surface at binding 9, and the IL image access
-   carries a sample mode whose 4 means "compare the texel against this depth
-   reference". Three configurations were built and each one faulted the driver
-   (0xC0000005, before a word reached stdout) when the shader executed the
-   compare: a linear D32 image filled from the host, an optimal-tiling D32 image
-   cleared on the device, and the same with the surface in
-   `DEPTH_STENCIL_READ_ONLY_OPTIMAL` rather than `GENERAL`. The plain sampled
-   fixtures keep working with those descriptors present, so the fault is the
-   compare sample itself, not the layout of the set. The harness changes and the
-   IL/emitter lowering were reverted rather than shipped unverified; the
-   reference implementation of the pieces is in this item, and the next attempt
-   should start from a hand-written compare-sample module (one `OpImageSampleDrefExplicitLod`
-   on a known depth image) to decide whether the fault is in this pipeline's
-   module or in the driver's Dref path at all.
-9. **Buffer atomics (done).** The integer buffer atomics (add, sub, signed and
-   unsigned min/max, and/or/xor, exchange, compare-exchange, increment and
-   decrement, at 32 and 64 bits) lift to one IL intrinsic, `device.atomic`,
-   whose operation, width and comparator flag travel in a payload. The emitter
-   converts the device address to a physical pointer and issues the matching
-   `OpAtomic*` with `Device` scope and `Relaxed` semantics - Vulkan validation
-   rejects any other order on a physical pointer, since no storage-class bit
-   applies to that storage class. Float buffer atomics stay refused by name
-   (they need `SPV_EXT_shader_atomic_float`).
-   Verified on the device by `tests/atomics.ps1`, which is also the record of a
-   trap worth stating: a translated shader keeps the `LocalSize` the lifter
-   declares (32), so a fixture that atomically adds to one word has every lane
-   do it. `gfx1030/mubufatomicops` is therefore written so the answer cannot
-   depend on which lane wins: each lane adds 5 to its own dword, each lane's
-   replaced value lands at dword 64+lane, and every lane adds 1 to one
-   contended word. Seeded 100 / 0x31 / 1000, the device returns 105, 5 x 31,
-   1032 and 100. The hand-written `tests/atomic/atomicprobe.spvasm` pins the
-   driver's own behaviour (seeded 10, leaves 15 and returns 10) so a future
-   mismatch is attributed instead of guessed.
+10. **Comparison sampling (done).** `image_sample_c` reads the depth surface the
+   harness binds at set 0 binding 9 through a comparison sampler at binding 24
+   (`compareEnable`, `VK_COMPARE_OP_LESS`), with the plain samplers left at 16 so
+   both kinds coexist. The IL image access carries a sample mode whose 4 means
+   "compare the texel against this depth reference", and the emitter issues
+   `OpImageSampleDrefExplicitLod` with an explicit Lod so a compute stage needs no
+   derivative group. `gfx1030/imagesamplec` compares 0.25 and 0.75 against a 0.5
+   surface and requires 1.0 then 0.0; the interpreter models the same comparison.
+   This one cost a detour worth recording: the first attempt faulted the driver
+   (0xC0000005) in every configuration, which looked like a driver limitation
+   until a hand-written module with one `OpImageSampleDrefExplicitLod` returned
+   1.0 through the same harness. The fault was the sampler bank arithmetic -
+   comparison samplers were placed at `24 + (binding - 8)`, and the depth surface
+   is binding 9, so the module asked for a sampler at binding 25 that the
+   descriptor set does not have. The bank is now offset from 9, and
+   `SR.ISAProbe` declares the same bindings so the driver probe can create the
+   pipeline.
 
 Phases 5-6 extend the IL and the emitter, not the number of special cases: the
 stages and resources already have IL declarations (`Module::inputs`,

@@ -1022,6 +1022,24 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                     const std::uint64_t key = (static_cast<std::uint64_t>(image->binding) << 40) | ((y & 0xFFFFF) << 20) |
                                               (x & 0xFFFFF);
 
+                    if (id == IntrinsicId::ImageSample && image->sampleMode == 4u)
+                    {
+                        // The harness comparison sampler uses "less": the result
+                        // is 1.0 when the depth reference is below the texel.
+                        std::uint32_t texelBits = 0;
+                        if (const auto written = result.images.find(key); written != result.images.end())
+                            texelBits = written->second[image->component & 3];
+                        else if (const auto it = options.images.find(key); it != options.images.end())
+                            texelBits = it->second[image->component & 3];
+                        const float reference = std::bit_cast<float>(
+                            static_cast<std::uint32_t>(read(instruction.operands[2])));
+                        const float texel = std::bit_cast<float>(texelBits);
+                        const float compared = reference < texel ? 1.0f : 0.0f;
+                        values[resultId()] =
+                            static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(compared));
+                        break;
+                    }
+
                     if (id == IntrinsicId::ImageLoad || id == IntrinsicId::ImageSample)
                     {
                         const ValueId slot = resultId();
