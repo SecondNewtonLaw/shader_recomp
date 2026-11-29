@@ -1334,6 +1334,57 @@ TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
 #endif
 }
 
+TEST_CASE("the half divide fixup and the double fused step", "[gfx][divide]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("divfix.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the divide fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // Half fixup: 3/0 is +inf, 0/0 and inf/inf are NaN, 1.5 passes through.
+    REQUIRE(execution->buffer.at(0) == 0x7C00u);
+    REQUIRE(execution->buffer.at(1) == 0x7E00u);
+    REQUIRE(execution->buffer.at(2) == 0x7E00u);
+    REQUIRE(execution->buffer.at(3) == 0x3E00u);
+    // Double fused step: 2.0 * 3.0 + 1.0 = 7.0 with VCC clear.
+    REQUIRE(execution->buffer.at(4) == 0u);
+    REQUIRE(execution->buffer.at(5) == 0x401C0000u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("NGG exports become a mesh", "[gfx][mesh]")
 {
 #if !defined(SR_CORPUS_ROOT)

@@ -8406,16 +8406,26 @@ private:
                          instruction.pc);
     }
 
-    [[nodiscard]] Result<void> LiftDivFixup(const DecodedInstruction& instruction)
+    [[nodiscard]] Result<void> LiftDivFixup(const DecodedInstruction& instruction, bool half = false)
     {
         const IL::TypeId f32 = m_module.types.F32();
-        const auto quotient = ReadFloatSource(instruction, 1);
+        // v_div_fixup_f16 operates on the low half of each register; widening it
+        // to f32 is exact, so the fixup below is the same code for both widths.
+        const auto source = [&](std::uint8_t index) -> Result<IL::ValueId> {
+            if (!half)
+                return ReadFloatSource(instruction, index);
+            const auto value = ReadF16(instruction.operands[index], instruction.pc);
+            if (!value)
+                return std::unexpected(value.error());
+            return m_builder.ConvertValue(f32, IL::ConvertOp::FPExt, *value, false);
+        };
+        const auto quotient = source(1);
         if (!quotient)
             return std::unexpected(quotient.error());
-        const auto denominator = ReadFloatSource(instruction, 2);
+        const auto denominator = source(2);
         if (!denominator)
             return std::unexpected(denominator.error());
-        const auto numerator = ReadFloatSource(instruction, 3);
+        const auto numerator = source(3);
         if (!numerator)
             return std::unexpected(numerator.error());
 
@@ -8467,20 +8477,32 @@ private:
                                        m_builder.SelectValue(f32, isZero(*numerator), nan,
                                                              make(inf, *numerator), false),
                                        result, false);
-        // infinite inputs
+        // Infinite inputs: inf/inf is NaN, inf over a finite divisor is an
+        // infinity, and a finite numerator over an infinite divisor is a signed
+        // zero. The three cases are made mutually exclusive so no later select
+        // can overwrite the NaN.
         const IL::ValueId infiniteDenominator = isInf(*denominator);
         const IL::ValueId infiniteNumerator = isInf(*numerator);
-        result = m_builder.SelectValue(
-            f32, infiniteDenominator,
-            m_builder.SelectValue(f32, infiniteNumerator, nan, make(zero, *quotient), false),
-            result, false);
-        result = m_builder.SelectValue(f32, infiniteNumerator, make(inf, *quotient), result, false);
+        const IL::ValueId bothInfinite = both(infiniteNumerator, infiniteDenominator);
+        const auto andNot = [&](IL::ValueId value, IL::ValueId excluded) {
+            return both(value, m_builder.UnaryValue(IL::UnaryOp::Not, m_module.types.Bool(),
+                                                    excluded, false));
+        };
+        result = m_builder.SelectValue(f32, bothInfinite, nan, result, false);
+        result = m_builder.SelectValue(f32, andNot(infiniteNumerator, bothInfinite),
+                                       make(inf, *quotient), result, false);
+        result = m_builder.SelectValue(f32, andNot(infiniteDenominator, bothInfinite),
+                                       make(zero, *quotient), result, false);
         // NaN propagates.
         result = m_builder.SelectValue(f32, either(isNan(*denominator), isNan(*numerator)), nan,
                                        result, false);
         (void)zeroOverZero;
-        return WriteDest(instruction.operands[0], Bitcast(m_module.types.U32(), result),
-                         instruction.pc);
+        if (!half)
+            return WriteDest(instruction.operands[0], Bitcast(m_module.types.U32(), result),
+                             instruction.pc);
+        const IL::ValueId narrowed =
+            m_builder.ConvertValue(F16Type(), IL::ConvertOp::FPTrunc, result, false);
+        return WriteF16(instruction.operands[0], narrowed, instruction.pc);
     }
 
     [[nodiscard]] Result<void> LiftMulLit(const DecodedInstruction& instruction)
@@ -8530,28 +8552,36 @@ private:
                          instruction.pc);
     }
 
-    [[nodiscard]] Result<void> LiftDivFmas(const DecodedInstruction& instruction)
+    [[nodiscard]] Result<void> LiftDivFmas(const DecodedInstruction& instruction, bool wide = false)
     {
-        const IL::TypeId f32 = m_module.types.F32();
-        const auto a = ReadFloatSource(instruction, 1);
+        const IL::TypeId type = wide ? F64Type() : m_module.types.F32();
+        const auto source = [&](std::uint8_t index) -> Result<IL::ValueId> {
+            return wide ? ReadF64(instruction.operands[index], instruction.pc)
+                        : ReadFloatSource(instruction, index);
+        };
+        const auto a = source(1);
         if (!a)
             return std::unexpected(a.error());
-        const auto b = ReadFloatSource(instruction, 2);
+        const auto b = source(2);
         if (!b)
             return std::unexpected(b.error());
-        const auto c = ReadFloatSource(instruction, 3);
+        const auto c = source(3);
         if (!c)
             return std::unexpected(c.error());
-        IL::ValueId fused = m_builder.Emit(f32, IL::Op::Ternary,
+        IL::ValueId fused = m_builder.Emit(type, IL::Op::Ternary,
                                            static_cast<std::uint16_t>(IL::TernaryOp::Fma),
                                            {*a, *b, *c}, {}, IL::NoPayload, 0, 0, false);
         const auto vcc = ReadVcc(instruction.pc);
         if (!vcc)
             return std::unexpected(vcc.error());
-        const IL::ValueId scaled =
-            Bin(instruction, IL::BinaryOp::FMul, fused,
-                m_builder.ConstantF32(18446744073709551616.0f), f32);
-        const IL::ValueId result = m_builder.SelectValue(f32, *vcc, scaled, fused, false);
+        // The division sequence sets VCC when the fused step overflowed; the
+        // result is then scaled back by 2^64 (2^64 is exact in both widths).
+        const IL::ValueId scale = wide ? m_builder.ConstantF64(18446744073709551616.0)
+                                       : m_builder.ConstantF32(18446744073709551616.0f);
+        const IL::ValueId scaled = Bin(instruction, IL::BinaryOp::FMul, fused, scale, type);
+        const IL::ValueId result = m_builder.SelectValue(type, *vcc, scaled, fused, false);
+        if (wide)
+            return WriteF64(instruction.operands[0], result, instruction.pc);
         return WriteDest(instruction.operands[0], Bitcast(m_module.types.U32(), result),
                          instruction.pc);
     }
@@ -11070,12 +11100,16 @@ private:
             return LiftCube(instruction, 3);
         case Op::V_DivFixupF32:
             return LiftDivFixup(instruction);
+        case Op::V_DivFixupF16:
+            return LiftDivFixup(instruction, true);
         case Op::V_MullitF32:
             return LiftMulLit(instruction);
         case Op::V_FmaDx9ZeroF32:
             return LiftFmaDx9(instruction);
         case Op::V_DivFmasF32:
             return LiftDivFmas(instruction);
+        case Op::V_DivFmasF64:
+            return LiftDivFmas(instruction, true);
         case Op::V_Dot2F32F16:
             return LiftDot2F32(instruction, false);
         case Op::V_Dot2F32Bf16:
@@ -11124,10 +11158,6 @@ private:
             return LiftShift64Vector(instruction, false);
         case Op::V_AshrrevI64:
             return LiftShift64Vector(instruction, true);
-        case Op::V_DivFixupF16:
-            return std::unexpected(LiftError("SR-GFX-LIFT-082", "unsupported wide divide fixup", instruction.pc));
-        case Op::V_DivFmasF64:
-            return std::unexpected(LiftError("SR-GFX-LIFT-082", "unsupported wide divide fixup", instruction.pc));
         case Op::V_FrexpExpI32F32:
             return LiftFrexp(instruction, false, false);
         case Op::V_FrexpMantF32:
