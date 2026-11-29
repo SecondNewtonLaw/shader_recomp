@@ -2566,9 +2566,7 @@ TEST_CASE("gfx1030 decodes the MUBUF d16 and atomic forms", "[gfx][decode][mubuf
     const auto check = [](std::array<std::uint32_t, 2> words, Op expected, std::uint32_t vdata,
                           std::uint32_t vaddr) {
         const auto decoded = Decode(words, Arch::Gfx103, 0);
-        INFO("word0 " << std::hex << words[0]);
         REQUIRE(decoded.has_value());
-        INFO("decoded " << ToString(decoded->op) << " opcode " << std::dec << decoded->opcode);
         REQUIRE(decoded->op == expected);
         REQUIRE(decoded->operandCount == 3u);
         // The decoder resolves both buffer operands to VGPR slots.
