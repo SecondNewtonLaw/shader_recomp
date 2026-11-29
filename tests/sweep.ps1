@@ -29,6 +29,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $driver = Join-Path $Bin "shader-recomp.exe"
 $probe = Join-Path $Bin "SR.ISAProbe.exe"
 $draw = Join-Path $Bin "SR.VkDraw.exe"
+$vkrun = Join-Path $Bin "SR.VkRun.exe"
 
 if (-not (Test-Path $driver)) {
     throw "shader-recomp.exe not found in $Bin"
@@ -91,6 +92,7 @@ foreach ($case in $cases) {
         "imagesampled" = @("--test-abi", "--user-data-push", "12")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")
+        "meshngg" = @("--test-abi", "--mesh", "--gs-output-registers", "2")
     }
 
     # Fixtures whose translation is expected to be refused today: they are
@@ -103,6 +105,7 @@ foreach ($case in $cases) {
         if ($name -eq "triangle" -or $name -eq "empty") { $stage = "vertex" }
         if ($name -eq "solid") { $stage = "fragment" }
         if ($name -eq "geometry" -or $name -eq "geometry_read" -or $name -eq "geometry_staged") { $stage = "geometry" }
+        if ($name -eq "meshngg") { $stage = "mesh" }
 
         $jobs += [pscustomobject]@{
             Target = "$($case.Directory)/$name"
@@ -132,7 +135,8 @@ $translated = $jobs | ForEach-Object -ThrottleLimit $Throttle -Parallel {
     $job = $_
     $arguments = @()
     if ($job.Arch -ne "") { $arguments += "--arch"; $arguments += $job.Arch }
-    $arguments += "--stage"; $arguments += $job.Stage
+    $cliStage = if ($job.Stage -eq "mesh") { "compute" } else { $job.Stage }
+    $arguments += "--stage"; $arguments += $cliStage
     $arguments += "--spirv"; $arguments += $job.Path
     $arguments += $job.Extra
     $arguments += $job.Input
@@ -173,9 +177,34 @@ if ($compute.Count -gt 0) {
     })
 }
 
+# Phase 2b: every mesh module goes through the mesh pipeline, which is the only
+# way the driver runs it.
+$mesh = @($translated | Where-Object { $_.Translated -and $_.Stage -eq "mesh" -and (Test-Path $vkrun) })
+if ($mesh.Count -gt 0) {
+    $meshed = $mesh | ForEach-Object -ThrottleLimit $Throttle -Parallel {
+        $entry = $_
+        $output = & $using:vkrun $entry.Path 4 --mesh 2>&1
+        $ok = $LASTEXITCODE -eq 0
+        [pscustomobject]@{
+            Target = $entry.Target
+            Stage = $entry.Stage
+            Path = $entry.Path
+            Translated = $ok
+            DriverIsa = if ($ok) { "via mesh" } else { "no" }
+            Note = if ($ok) { "" } else { ($output | Select-Object -First 1) }
+        }
+    }
+
+    $byTarget = @{}
+    foreach ($entry in $meshed) { $byTarget[$entry.Target] = $entry }
+    $translated = @($translated | ForEach-Object {
+        if ($_.Stage -eq "mesh" -and $byTarget.ContainsKey($_.Target)) { $byTarget[$_.Target] } else { $_ }
+    })
+}
+
 $results = @($translated | ForEach-Object {
     $entry = $_
-    if ($entry.Translated -and $entry.Stage -ne "compute" -and (Test-Path $draw)) {
+    if ($entry.Translated -and $entry.Stage -ne "compute" -and $entry.Stage -ne "mesh" -and (Test-Path $draw)) {
         $entry.DriverIsa = "via draw"
     }
     [pscustomobject]@{

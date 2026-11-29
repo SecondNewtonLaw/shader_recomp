@@ -24,6 +24,12 @@ struct ExecutionResult
     std::vector<std::unordered_map<std::uint64_t, std::uint64_t>> vertices;
     // Geometry staging: dword index -> f32 bits, one slot per emitted vertex.
     std::unordered_map<std::uint32_t, std::uint32_t> geometryStage;
+    // Mesh: published vertices (x, y, z, w) by index, triangles by index, and
+    // the counts the shader announced.
+    std::vector<std::array<float, 4>> meshVertices;
+    std::vector<std::array<std::uint32_t, 3>> meshPrimitives;
+    std::uint32_t meshVertexCount = 0;
+    std::uint32_t meshPrimitiveCount = 0;
     std::vector<std::uint64_t> values;                 // SSA values at the end
     std::uint64_t steps = 0;
     BlockId finalBlock = InvalidBlockId;

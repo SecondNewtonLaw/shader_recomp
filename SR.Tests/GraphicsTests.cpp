@@ -1334,6 +1334,97 @@ TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
 #endif
 }
 
+TEST_CASE("NGG exports become a mesh", "[gfx][mesh]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("meshngg.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the mesh fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.mesh = true;
+    options.geometryOutputRegisters = 2;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(module->stage == SR::IL::Stage::Mesh);
+    REQUIRE(module->executionModes.meshVertices == 3u);
+    REQUIRE(module->executionModes.meshPrimitives == 1u);
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // The three staged exports become three vertices of the one triangle.
+    REQUIRE(execution->meshVertexCount == 3u);
+    REQUIRE(execution->meshVertices.size() == 3u);
+    const std::array<std::array<float, 4>, 3> expected = {
+        std::array<float, 4>{-1.0f, -1.0f, 0.0f, 1.0f},
+        std::array<float, 4>{3.0f, -1.0f, 0.0f, 1.0f},
+        std::array<float, 4>{-1.0f, 3.0f, 0.0f, 1.0f}};
+    for (std::size_t vertex = 0; vertex < expected.size(); ++vertex)
+    {
+        INFO("vertex " << vertex);
+        REQUIRE(execution->meshVertices[vertex] == expected[vertex]);
+    }
+    REQUIRE(execution->meshPrimitives.size() == 1u);
+    REQUIRE(execution->meshPrimitives[0] == std::array<std::uint32_t, 3>{0u, 1u, 2u});
+    REQUIRE(execution->buffer.at(0) == 0xBEEFu);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+
+    // The module is a MeshEXT one: the entry point, the capability, the output
+    // announcement and the per-primitive decoration the driver needs.
+    bool meshEntry = false;
+    bool capability = false;
+    bool setOutputs = false;
+    bool perPrimitive = false;
+    for (std::size_t index = 5; index + 1 < emission->words.size();)
+    {
+        const std::uint32_t word = emission->words[index];
+        const std::uint16_t opcode = static_cast<std::uint16_t>(word & 0xFFFFu);
+        const std::uint16_t length = static_cast<std::uint16_t>(word >> 16);
+        if (length == 0)
+            break;
+        if (opcode == 15 && emission->words[index + 1] == 5365) // OpEntryPoint MeshEXT
+            meshEntry = true;
+        if (opcode == 17 && length >= 2 && emission->words[index + 1] == 5283) // MeshShadingEXT
+            capability = true;
+        if (opcode == 5295) // OpSetMeshOutputsEXT
+            setOutputs = true;
+        if (opcode == 71 && length >= 3 && emission->words[index + 2] == 5271) // PerPrimitiveEXT
+            perPrimitive = true;
+        index += length;
+    }
+    REQUIRE(meshEntry);
+    REQUIRE(capability);
+    REQUIRE(setOutputs);
+    REQUIRE(perPrimitive);
+#endif
+}
+
 TEST_CASE("s_memtime reads the shader clock", "[gfx][clock]")
 {
 #if !defined(SR_CORPUS_ROOT)

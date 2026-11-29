@@ -43,6 +43,13 @@ struct LiftOptions
     // unknown). The descriptor format is not decoded yet, so the pipeline
     // state has to state it; an atomic without one is refused.
     std::uint8_t imageFormat = 0;
+    // Publish the emitted vertices as a mesh instead of a geometry stream: the
+    // module becomes a MeshEXT module and the staged position of each emitted
+    // vertex goes to the vertex array. An NGG program is not distinguishable
+    // from a geometry one by its code alone, so this is explicit pipeline state.
+    bool mesh = false;
+    std::uint32_t meshVertices = 3;
+    std::uint32_t meshPrimitives = 1;
 };
 
 // Lifts a code object into COMMON_SHADER. Control flow and effects are

@@ -62,6 +62,9 @@ constexpr std::array<IntrinsicSpec, static_cast<std::size_t>(IntrinsicId::Count)
     // A clock read observes state outside the register file: it must not be
     // removed or merged with another read.
     Make(IntrinsicId::Clock, "clock.read", 0, 0, 1, 1, Effect::ReadMemory),
+    Make(IntrinsicId::SetMeshOutputs, "mesh.outputs", 2, 2, 0, 0, Effect::None),
+    Make(IntrinsicId::MeshVertexPosition, "mesh.vertex", 5, 5, 0, 0, Effect::None),
+    Make(IntrinsicId::MeshPrimitiveVertices, "mesh.primitive", 4, 4, 0, 0, Effect::None),
     Make(IntrinsicId::Sleep, "sleep", 0, 1, 0, 0, Effect::None),
     Make(IntrinsicId::Yield, "yield", 0, 0, 0, 0, Effect::None),
     Make(IntrinsicId::DebugBreak, "debug.break", 0, 0, 0, 0, Effect::Trap),

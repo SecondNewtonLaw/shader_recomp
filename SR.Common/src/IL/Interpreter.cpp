@@ -671,6 +671,38 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                     break;
                 }
 
+                if (id == IntrinsicId::SetMeshOutputs)
+                {
+                    result.meshVertexCount = static_cast<std::uint32_t>(read(instruction.operands[0]));
+                    result.meshPrimitiveCount = static_cast<std::uint32_t>(read(instruction.operands[1]));
+                    break;
+                }
+                if (id == IntrinsicId::MeshVertexPosition)
+                {
+                    const auto index = static_cast<std::size_t>(read(instruction.operands[0]));
+                    std::array<float, 4> vertex{};
+                    for (std::uint32_t c = 0; c < 4; ++c)
+                    {
+                        const ValueId value = instruction.operands[1 + c];
+                        vertex[c] = static_cast<float>(
+                            AsFloat(read(value), module.types.Get(function.values[value].type)));
+                    }
+                    if (result.meshVertices.size() <= index)
+                        result.meshVertices.resize(index + 1);
+                    result.meshVertices[index] = vertex;
+                    break;
+                }
+                if (id == IntrinsicId::MeshPrimitiveVertices)
+                {
+                    const auto index = static_cast<std::size_t>(read(instruction.operands[0]));
+                    std::array<std::uint32_t, 3> primitive{};
+                    for (std::uint32_t c = 0; c < 3; ++c)
+                        primitive[c] = static_cast<std::uint32_t>(read(instruction.operands[1 + c]));
+                    if (result.meshPrimitives.size() <= index)
+                        result.meshPrimitives.resize(index + 1);
+                    result.meshPrimitives[index] = primitive;
+                    break;
+                }
                 if (id == IntrinsicId::Clock)
                 {
                     values[resultId()] = clockTicks;

@@ -28,6 +28,27 @@ if ($triangle[0] -ne "7") {
     exit 1
 }
 
+# The translated fixture: the NGG program lifted with --mesh must become a mesh
+# module that the mesh pipeline runs and that still marks the test buffer.
+$compiler = Join-Path $root "bin/debug/shader-recomp.exe"
+$fixture = Join-Path $root "tests/corpus/gfx1030/meshngg.hsaco"
+$translated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_meshngg.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --mesh --gs-output-registers 2 --spirv $translated $fixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the mesh fixture did not translate"
+    exit 1
+}
+$output = & $vkrun $translated 4 --mesh 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the translated mesh module did not run: $output"
+    exit 1
+}
+$words = ($output -split '\s+' | Where-Object { $_ -ne '' })
+if ($words[0] -ne "48879") {
+    Write-Host "FAIL: the translated mesh expected 48879 (0xBEEF), got '$($words -join ' ')'"
+    exit 1
+}
+
 # The same module must be refused on the compute path, which is what shows the
 # mesh path is doing the work.
 foreach ($name in @("meshprobe", "meshtriangle")) {
@@ -39,4 +60,4 @@ foreach ($name in @("meshprobe", "meshtriangle")) {
     }
 }
 
-Write-Host "PASS: mesh pipeline ran both MeshEXT modules and the compute path refused them"
+Write-Host "PASS: the mesh pipeline ran the hand-written modules and the translated NGG fixture; the compute path refused them"

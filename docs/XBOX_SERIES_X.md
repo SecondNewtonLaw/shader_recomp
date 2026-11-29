@@ -250,16 +250,21 @@ Each phase ends with something executable, not with a table entry.
    the lifter, so `Exp`, `GlobalLoadB32` and the typed-buffer stores read as
    unlifted while their fixtures run. The decoded count is exact. The title
    shader-pack sweep needs real data.
-8. **Mesh pipeline harness (done).** `SR.VkRun --mesh` enables
-   `VK_EXT_mesh_shader` with `meshShader` and Vulkan 1.3 dynamic rendering,
-   creates a graphics pipeline whose only stage is the mesh stage with
-   rasterization discarded, and draws with `vkCmdDrawMeshTasksEXT`.
-   `tests/mesh/meshprobe.spvasm` is a hand-written `MeshEXT` module that stores
-   42 into the test buffer and announces no vertices; `tests/mesh.ps1` runs it
-   with `--mesh`, requires 42 and requires the same module to be refused on the
-   compute path. The emitter and lifter do not target `MeshEXT` yet: deciding
-   that an NGG program is a mesh shader needs stage metadata the container
-   reader does not parse.
+8. **Mesh output (done).** `SR.VkRun --mesh` enables `VK_EXT_mesh_shader` with
+   `meshShader` and Vulkan 1.3 dynamic rendering, creates a graphics pipeline
+   whose only stage is the mesh stage with rasterization discarded, and draws
+   with `vkCmdDrawMeshTasksEXT`. `shader-recomp --mesh` lifts an NGG program
+   into a `MeshEXT` module: the staged exports become mesh vertices at the
+   dynamic emitted index (`MeshVertexPosition`), the program end closes the one
+   triangle and announces both counts (`MeshPrimitiveVertices`,
+   `SetMeshOutputs`), and the emitter declares the two `Output` arrays the
+   extension wants - a `Block` struct with the `Position` builtin, and a
+   `uvec3` array decorated `PerPrimitiveEXT`. `gfx1030/meshngg` is the fixture
+   (three vertices, one triangle); the interpreter checks the published
+   vertices, primitive and marker, and the sweep reports it `via mesh`.
+   Limitation: exactly one primitive, position only, and the declared sizes are
+   pipeline state from `--mesh` and `LiftOptions` because an NGG program does
+   not encode them.
 
 Phases 5-6 extend the IL and the emitter, not the number of special cases: the
 stages and resources already have IL declarations (`Module::inputs`,

@@ -33,7 +33,7 @@ void PrintUsage()
               << "Options: --test-abi, --wave64, --user-data <d0,d1,...>, --user-data-push <count>, --interpret,\n"
               << "         --gs-input <points|lines|lines-adj|triangles|triangles-adj>,\n"
               << "         --gs-output <points|line-strip|triangle-strip>, --gs-vertices <n>,\n"
-              << "         --gs-output-registers <n>, --image-format <r32ui>.\n";
+              << "         --gs-output-registers <n>, --image-format <r32ui>, --mesh.\n";
 }
 
 std::vector<std::uint8_t> ReadFile(const std::string& path, bool& ok)
@@ -91,6 +91,7 @@ int main(int argc, char** argv)
     std::uint32_t geometryVertices = 3;
     std::uint32_t geometryRegisters = 0;
     std::uint8_t imageFormat = 0;
+    bool mesh = false;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -204,6 +205,12 @@ int main(int argc, char** argv)
         if (argument == "--gs-vertices" && i + 1 < argc)
         {
             geometryVertices = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+            continue;
+        }
+
+        if (argument == "--mesh")
+        {
+            mesh = true;
             continue;
         }
 
@@ -330,6 +337,7 @@ int main(int argc, char** argv)
     liftOptions.geometryOutputVertices = geometryVertices;
     liftOptions.geometryOutputRegisters = geometryRegisters;
     liftOptions.imageFormat = imageFormat;
+    liftOptions.mesh = mesh;
     auto module = SR::Frontend::Gfx::Lift(*shader, arch->arch, "main", liftOptions);
     if (!module)
     {

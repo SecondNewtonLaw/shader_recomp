@@ -5294,6 +5294,61 @@ private:
         return {};
     }
 
+    // Mesh: the staged position of an emitted vertex becomes mesh vertex
+    // `emitted`, at the dynamic index the geometry path already maintains, and
+    // the index advances.
+    [[nodiscard]] Result<void> PublishMeshVertex(const DecodedInstruction& instruction,
+                                                 std::uint32_t registers)
+    {
+        const IL::TypeId f32 = m_module.types.F32();
+        const IL::ValueId emitted =
+            m_builder.Load(m_module.types.U32(), GeometryEmittedSlot(), instruction.pc);
+        IL::ValueId components[4] = {};
+        for (std::uint32_t component = 0; component < 4; ++component)
+        {
+            const IL::ValueId index = StagedIndex(instruction, emitted, 0, component, registers);
+            components[component] = m_builder.IntrinsicValue(f32,
+                                                             IL::IntrinsicId::GeometryStageLoad,
+                                                             {index},
+                                                             IL::NoPayload,
+                                                             instruction.pc,
+                                                             false);
+        }
+        m_builder.IntrinsicVoid(IL::IntrinsicId::MeshVertexPosition,
+                                {emitted, components[0], components[1], components[2], components[3]},
+                                IL::NoPayload,
+                                instruction.pc);
+        const IL::ValueId next = Bin(instruction, IL::BinaryOp::IAdd, emitted, m_builder.ConstantU32(1));
+        m_builder.Store(GeometryEmittedSlot(), next, instruction.pc);
+        return {};
+    }
+
+    // Mesh: the program end closes the one triangle the model builds from the
+    // emitted vertices and announces both counts. A larger primitive list needs
+    // the strip assembly the geometry path has not built either.
+    [[nodiscard]] Result<void> PublishMeshTriangle(const DecodedInstruction& instruction)
+    {
+        if (m_options.meshPrimitives != 1u)
+            return std::unexpected(
+                LiftError("SR-GFX-LIFT-078",
+                          "only one mesh primitive is modelled; a larger list needs strip assembly",
+                          instruction.pc));
+        const IL::ValueId emitted =
+            m_builder.Load(m_module.types.U32(), GeometryEmittedSlot(), instruction.pc);
+        m_builder.IntrinsicVoid(IL::IntrinsicId::MeshPrimitiveVertices,
+                                {m_builder.ConstantU32(0),
+                                 m_builder.ConstantU32(0),
+                                 m_builder.ConstantU32(1),
+                                 m_builder.ConstantU32(2)},
+                                IL::NoPayload,
+                                instruction.pc);
+        m_builder.IntrinsicVoid(IL::IntrinsicId::SetMeshOutputs,
+                                {emitted, m_builder.ConstantU32(1)},
+                                IL::NoPayload,
+                                instruction.pc);
+        return {};
+    }
+
     // Publishes the staged vertex `emitted`: copy each staged register to the
     // output variables, emit, and move to the next slot.
     [[nodiscard]] Result<void> EmitStagedGeometryVertex(const DecodedInstruction& instruction,
@@ -5305,6 +5360,8 @@ private:
                 LiftError("SR-GFX-LIFT-065",
                           "a staged geometry emit needs the output register count (--gs-output-registers)",
                           instruction.pc));
+        if (m_options.mesh)
+            return PublishMeshVertex(instruction, registers);
 
         const IL::TypeId f32 = m_module.types.F32();
         const IL::TypeId vec4 = m_module.types.Vector(f32, 4);
@@ -5491,7 +5548,7 @@ private:
 
     [[nodiscard]] Result<void> LiftDsLoadStore(const DecodedInstruction& instruction)
     {
-        if (m_module.stage == IL::Stage::Geometry)
+        if (m_module.stage == IL::Stage::Geometry || m_module.stage == IL::Stage::Mesh)
             return LiftGeometryDs(instruction);
 
         const bool wide = instruction.op == Op::DsLoadB64 || instruction.op == Op::DsStoreB64 ||
@@ -7321,7 +7378,7 @@ private:
         {
         case Op::S_Sendmsg:
         {
-            if (m_module.stage != IL::Stage::Geometry)
+            if (m_module.stage != IL::Stage::Geometry && m_module.stage != IL::Stage::Mesh)
                 return {};
 
             // bits[3:0] message, bits[6:4] GS op, bits[9:8] stream.
@@ -10771,6 +10828,12 @@ private:
             return LiftBranch(instruction);
         case Op::S_Endpgm:
         {
+            if (m_module.stage == IL::Stage::Mesh)
+            {
+                const auto published = PublishMeshTriangle(instruction);
+                if (!published)
+                    return std::unexpected(published.error());
+            }
             // The program end also ends the vertex and primitive a geometry
             // shader left open.
             if (m_module.stage == IL::Stage::Geometry)
@@ -11267,6 +11330,12 @@ Result<IL::Module> Lift(const DecodedShader& shader, Arch arch, std::string_view
     // A real dispatch supplies its own workgroup size; the container metadata
     // for it is not read yet.
     module.executionModes.workgroupSize = {32, 1, 1};
+    if (options.mesh)
+    {
+        module.stage = IL::Stage::Mesh;
+        module.executionModes.meshVertices = options.meshVertices;
+        module.executionModes.meshPrimitives = options.meshPrimitives;
+    }
     // A geometry stage's topology is pipeline state, not an instruction, so it
     // arrives with the options.
     module.executionModes.inputTopology = options.geometryInputTopology;

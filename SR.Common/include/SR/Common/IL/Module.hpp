@@ -198,6 +198,10 @@ struct ExecutionModes
     // Geometry: four-component output registers per emitted vertex. A shader
     // that stages vertices in local memory needs this to size the staging.
     std::uint32_t outputRegisters = 0;
+    // Mesh: the largest vertex and primitive counts the workgroup may publish,
+    // which is pipeline state rather than an instruction.
+    std::uint32_t meshVertices = 0;
+    std::uint32_t meshPrimitives = 0;
     std::uint32_t subgroupSize = 0; // 0 = natural
     bool earlyFragmentTests = false;
     bool depthReplacing = false;

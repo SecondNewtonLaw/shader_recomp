@@ -315,6 +315,14 @@ public:
         PrepareStageIo();
         PreparePushConstants();
         PrepareImages();
+        if (m_module.stage == IL::Stage::Mesh)
+        {
+            // The entry point names the mesh outputs, so their ids exist before
+            // the declarations are emitted.
+            m_meshVerticesVar = NewId();
+            m_meshPrimitivesVar = NewId();
+            m_meshVertexStruct = NewId();
+        }
         for (const IL::Function& function : m_module.functions)
         {
             for (const IL::Block& block : function.blocks)
@@ -747,6 +755,8 @@ private:
             return 3;
         case IL::Stage::Fragment:
             return 4;
+        case IL::Stage::Mesh:
+            return 5365; // MeshEXT
         default:
             return 5; // GLCompute
         }
@@ -1003,8 +1013,66 @@ private:
         return nullptr;
     }
 
+    // The two mesh output arrays, in the exact shape SPV_EXT_mesh_shader wants:
+    // per-vertex outputs stay in the Output storage class as an array of a
+    // Block struct whose member carries the Position builtin, and per-primitive
+    // outputs are an array of uvec3 decorated PerPrimitiveEXT.
+    [[nodiscard]] Result<void> EmitMeshOutputDeclarations()
+    {
+        const IL::TypeId f32Type = m_module.types.FindFloat(IL::FloatFormat::F32);
+        const IL::TypeId u32Type = m_module.types.FindInt(32, false);
+        if (f32Type == IL::InvalidType || u32Type == IL::InvalidType)
+            return std::unexpected(EmitError("SR-SPV-119", "mesh output needs f32 and u32 types"));
+        const auto f32 = EmitType(f32Type);
+        if (!f32)
+            return std::unexpected(f32.error());
+        const auto u32 = EmitType(u32Type);
+        if (!u32)
+            return std::unexpected(u32.error());
+        m_meshVertexVector = NewId();
+        Op(OpTypeVector, {m_meshVertexVector, *f32, 4});
+        m_meshPrimitiveVector = NewId();
+        Op(OpTypeVector, {m_meshPrimitiveVector, *u32, 3});
+
+        const auto vertices = U32Constant(m_module.executionModes.meshVertices);
+        if (!vertices)
+            return std::unexpected(vertices.error());
+        const auto primitives = U32Constant(m_module.executionModes.meshPrimitives);
+        if (!primitives)
+            return std::unexpected(primitives.error());
+        const auto zero = U32Constant(0);
+        if (!zero)
+            return std::unexpected(zero.error());
+        m_meshZero = *zero;
+
+        Op(OpTypeStruct, {m_meshVertexStruct, m_meshVertexVector});
+        const std::uint32_t vertexArray = NewId();
+        Op(OpTypeArray, {vertexArray, m_meshVertexStruct, *vertices});
+        const std::uint32_t vertexArrayPointer = NewId();
+        Op(OpTypePointer, {vertexArrayPointer, 3 /* Output */, vertexArray});
+        m_meshVertexPointer = NewId();
+        Op(OpTypePointer, {m_meshVertexPointer, 3 /* Output */, m_meshVertexVector});
+        Op(OpVariable, {vertexArrayPointer, m_meshVerticesVar, 3 /* Output */});
+
+        const std::uint32_t primitiveArray = NewId();
+        Op(OpTypeArray, {primitiveArray, m_meshPrimitiveVector, *primitives});
+        const std::uint32_t primitiveArrayPointer = NewId();
+        Op(OpTypePointer, {primitiveArrayPointer, 3 /* Output */, primitiveArray});
+        m_meshPrimitivePointer = NewId();
+        Op(OpTypePointer, {m_meshPrimitivePointer, 3 /* Output */, m_meshPrimitiveVector});
+        Op(OpVariable, {primitiveArrayPointer, m_meshPrimitivesVar, 3 /* Output */});
+        return {};
+    }
+
     [[nodiscard]] Result<void> EmitStageIoDeclarations()
     {
+        if (m_module.stage == IL::Stage::Mesh)
+        {
+            const auto status = EmitMeshOutputDeclarations();
+            if (!status)
+                return status;
+        }
+
         // Types and every index constant come first: an OpVariable ends the
         // types/constants section, so nothing may be added after it.
         std::vector<std::uint32_t> pointers(m_stageIo.size(), 0);
@@ -1104,8 +1172,8 @@ private:
                 return std::unexpected(semantics.error());
         }
 
-        if (m_module.stage == IL::Stage::Geometry && m_module.executionModes.outputRegisters != 0 &&
-            m_module.executionModes.outputVertices != 0)
+        if ((m_module.stage == IL::Stage::Geometry || m_module.stage == IL::Stage::Mesh) &&
+            m_module.executionModes.outputRegisters != 0 && m_module.executionModes.outputVertices != 0)
         {
             // A geometry stage that publishes its vertices by message stages
             // them in local memory: one four-component register per slot.
@@ -1484,6 +1552,11 @@ private:
             Op(OpCapability, {65}); // GroupNonUniformShuffle
         if (m_module.stage == IL::Stage::Geometry)
             Op(OpCapability, {2}); // Geometry
+        if (m_module.stage == IL::Stage::Mesh)
+        {
+            Op(OpCapability, {5283}); // MeshShadingEXT
+            EmitExtension("SPV_EXT_mesh_shader");
+        }
         if (UsesIntrinsic(m_module, IL::IntrinsicId::ImageQuerySize) ||
             UsesIntrinsic(m_module, IL::IntrinsicId::ImageQueryLod))
         {
@@ -1529,6 +1602,11 @@ private:
             operands.push_back(m_localVar);
         for (const StageIo& binding : m_stageIo)
             operands.push_back(binding.variable);
+        if (m_module.stage == IL::Stage::Mesh)
+        {
+            operands.push_back(m_meshVerticesVar);
+            operands.push_back(m_meshPrimitivesVar);
+        }
         for (const SpecialVariable& entry : m_special)
             operands.push_back(entry.variable);
         if (m_usePushConstants)
@@ -1550,6 +1628,20 @@ private:
                 m_module.executionModes.workgroupSize[1],
                 m_module.executionModes.workgroupSize[2]});
         }
+        else if (executionModel == 5365) // MeshEXT
+        {
+            Op(OpExecutionMode,
+               {m_mainId,
+                17, // LocalSize
+                m_module.executionModes.workgroupSize[0],
+                m_module.executionModes.workgroupSize[1],
+                m_module.executionModes.workgroupSize[2]});
+            Op(OpExecutionMode,
+               {m_mainId, 26 /* OutputVertices */, m_module.executionModes.meshVertices});
+            Op(OpExecutionMode,
+               {m_mainId, 5270 /* OutputPrimitivesEXT */, m_module.executionModes.meshPrimitives});
+            Op(OpExecutionMode, {m_mainId, 5298 /* OutputTrianglesEXT */});
+        }
         else if (executionModel == 3) // Geometry
         {
             Op(OpExecutionMode, {m_mainId, InputTopologyMode(m_module.executionModes.inputTopology)});
@@ -1568,6 +1660,13 @@ private:
                     break;
                 }
             }
+        }
+
+        if (m_module.stage == IL::Stage::Mesh)
+        {
+            Op(OpDecorate, {m_meshVertexStruct, 2 /* Block */});
+            Op(OpMemberDecorate, {m_meshVertexStruct, 0, 11 /* BuiltIn */, 0 /* Position */});
+            Op(OpDecorate, {m_meshPrimitivesVar, 5271 /* PerPrimitiveEXT */});
         }
 
         for (const SpecialVariable& entry : m_special)
@@ -3542,6 +3641,71 @@ private:
         }
 
         if (instruction.op == IL::Op::Intrinsic &&
+            instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::MeshVertexPosition))
+        {
+            if (instruction.operands.size() != 5)
+                return std::unexpected(
+                    EmitError("SR-SPV-114", "a mesh vertex needs its index and four components", instruction.sourcePc));
+            const auto index = ValueId(function, instruction.operands[0]);
+            if (!index)
+                return std::unexpected(EmitError("SR-SPV-115", "invalid mesh vertex index", instruction.sourcePc));
+            std::vector<std::uint32_t> components;
+            for (std::uint32_t c = 0; c < 4; ++c)
+            {
+                const auto component = ValueId(function, instruction.operands[1 + c]);
+                if (!component)
+                    return std::unexpected(EmitError("SR-SPV-115", "invalid mesh vertex component", instruction.sourcePc));
+                components.push_back(*component);
+            }
+            const auto zero = U32Constant(0);
+            if (!zero)
+                return std::unexpected(zero.error());
+            const std::uint32_t pointer = NewId();
+            Op(OpAccessChain, {m_meshVertexPointer, pointer, m_meshVerticesVar, *index, *zero});
+            const std::uint32_t vertex = NewId();
+            Op(OpCompositeConstruct,
+               {m_meshVertexVector, vertex, components[0], components[1], components[2], components[3]});
+            Op(OpStore, {pointer, vertex});
+            return {};
+        }
+
+        if (instruction.op == IL::Op::Intrinsic &&
+            instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::MeshPrimitiveVertices))
+        {
+            if (instruction.operands.size() != 4)
+                return std::unexpected(
+                    EmitError("SR-SPV-116", "a mesh primitive needs its index and three vertices", instruction.sourcePc));
+            const auto index = ValueId(function, instruction.operands[0]);
+            const auto first = ValueId(function, instruction.operands[1]);
+            const auto second = ValueId(function, instruction.operands[2]);
+            const auto third = ValueId(function, instruction.operands[3]);
+            if (!index || !first || !second || !third)
+                return std::unexpected(
+                    EmitError("SR-SPV-117", "invalid mesh primitive operand", instruction.sourcePc));
+            const std::uint32_t pointer = NewId();
+            Op(OpAccessChain, {m_meshPrimitivePointer, pointer, m_meshPrimitivesVar, *index});
+            const std::uint32_t primitive = NewId();
+            Op(OpCompositeConstruct, {m_meshPrimitiveVector, primitive, *first, *second, *third});
+            Op(OpStore, {pointer, primitive});
+            return {};
+        }
+
+        if (instruction.op == IL::Op::Intrinsic &&
+            instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::SetMeshOutputs))
+        {
+            if (instruction.operands.size() != 2)
+                return std::unexpected(
+                    EmitError("SR-SPV-118", "SetMeshOutputs needs two counts", instruction.sourcePc));
+            const auto vertices = ValueId(function, instruction.operands[0]);
+            const auto primitives = ValueId(function, instruction.operands[1]);
+            if (!vertices || !primitives)
+                return std::unexpected(
+                    EmitError("SR-SPV-118", "invalid SetMeshOutputs count", instruction.sourcePc));
+            Op(5295 /* OpSetMeshOutputsEXT */, {*vertices, *primitives});
+            return {};
+        }
+
+        if (instruction.op == IL::Op::Intrinsic &&
             instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::Barrier))
         {
             const auto scope = U32Constant(2);
@@ -4147,6 +4311,16 @@ private:
     std::uint32_t m_bufferVar = 0;
     std::uint32_t m_bufferPtrU32 = 0;
     std::uint32_t m_localVar = 0;
+    // Mesh outputs: the vertex array (a Block struct with the Position builtin)
+    // and the primitive index array, with the pointers the stores use.
+    std::uint32_t m_meshVerticesVar = 0;
+    std::uint32_t m_meshPrimitivesVar = 0;
+    std::uint32_t m_meshVertexStruct = 0;
+    std::uint32_t m_meshVertexVector = 0;
+    std::uint32_t m_meshVertexPointer = 0;
+    std::uint32_t m_meshPrimitiveVector = 0;
+    std::uint32_t m_meshPrimitivePointer = 0;
+    std::uint32_t m_meshZero = 0;
     std::uint32_t m_stagingArray = 0;
     std::uint32_t m_stagingArrayPointer = 0;
     std::uint32_t m_stagingElementPointer = 0;
