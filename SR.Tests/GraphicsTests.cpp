@@ -1218,6 +1218,72 @@ TEST_CASE("swizzle permutes lanes with its immediate", "[gfx][wave]")
 #endif
 }
 
+TEST_CASE("s_memtime reads the shader clock", "[gfx][clock]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("memtime.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the clock fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // The model advances one tick per read, so the two reads differ by one.
+    REQUIRE(execution->buffer.at(0) == 1u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+
+    // The clock is an extension, so the module declares both the capability
+    // and SPV_KHR_shader_clock, and reads it with OpReadClockKHR.
+    bool capability = false;
+    bool extension = false;
+    bool readClock = false;
+    for (std::size_t index = 5; index < emission->words.size();)
+    {
+        const std::uint32_t word = emission->words[index];
+        const std::uint16_t opcode = static_cast<std::uint16_t>(word & 0xFFFFu);
+        if (opcode == 17 && word >> 16 >= 2 && emission->words[index + 1] == 5055)
+            capability = true;
+        if (opcode == 10)
+            extension = true;
+        if (opcode == 5056)
+            readClock = true;
+        index += word >> 16;
+    }
+    REQUIRE(capability);
+    REQUIRE(extension);
+    REQUIRE(readClock);
+#endif
+}
+
 TEST_CASE("control flow: loops and both branches of a uniform if", "[gfx][control]")
 {
 #if !defined(SR_CORPUS_ROOT)

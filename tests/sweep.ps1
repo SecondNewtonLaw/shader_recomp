@@ -62,6 +62,7 @@ foreach ($case in $cases) {
         "descriptor" = @("--test-abi", "--user-data-push", "4")
         "predicated" = @("--test-abi")
         "controlflow" = @("--test-abi")
+        "memtime" = @("--test-abi")
         "imageload"  = @("--test-abi", "--user-data-push", "8")
         "imagesample" = @("--test-abi", "--user-data-push", "12")
         "imagestore" = @("--test-abi", "--user-data-push", "8")

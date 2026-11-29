@@ -5620,6 +5620,21 @@ private:
         return DsWriteDest(instruction, value);
     }
 
+    // s_memtime: the 64-bit shader cycle counter. SPIR-V exposes exactly this
+    // as the shader clock, so the pair is a clock read rather than a guess at
+    // the hardware counter's encoding. s_memrealtime stays refused: it is a
+    // real-time counter, and SPIR-V has only the one clock.
+    [[nodiscard]] Result<void> LiftMemTime(const DecodedInstruction& instruction)
+    {
+        const IL::ValueId value = m_builder.IntrinsicValue(m_module.types.U64(),
+                                                           IL::IntrinsicId::Clock,
+                                                           {},
+                                                           IL::NoPayload,
+                                                           instruction.pc,
+                                                           false);
+        return WriteSgpr64(instruction.operands[0], value, instruction.pc);
+    }
+
     // A workgroup barrier: the LDS writes before it are visible to every
     // invocation of the workgroup after it.
     [[nodiscard]] Result<void> LiftBarrier(const DecodedInstruction& instruction)
@@ -10552,6 +10567,13 @@ private:
         }
         case Op::S_Barrier:
             return LiftBarrier(instruction);
+        case Op::S_MemTime:
+            return LiftMemTime(instruction);
+        case Op::S_MemRealtime:
+            return std::unexpected(LiftError(
+                "SR-GFX-LIFT-076",
+                "s_memrealtime reads a real-time counter and SPIR-V exposes only the shader clock",
+                instruction.pc));
         case Op::S_Nop:
         case Op::S_Clause:
         case Op::S_DelayAlu:

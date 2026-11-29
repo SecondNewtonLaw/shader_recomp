@@ -188,6 +188,9 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
         return std::unexpected(ExecutionError("SR-IL-INT-002", "entry function has no blocks"));
 
     ExecutionResult result;
+    // The clock advances one tick per read, so an interval measured by two
+    // reads is non-zero and monotonic without any dependence on wall time.
+    std::uint64_t clockTicks = 0;
     result.values.assign(function.values.size(), 0);
     result.buffer = options.testBuffer;
     result.local = options.localMemory;
@@ -668,6 +671,12 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                     break;
                 }
 
+                if (id == IntrinsicId::Clock)
+                {
+                    values[resultId()] = clockTicks;
+                    ++clockTicks;
+                    break;
+                }
                 if (id == IntrinsicId::Barrier)
                 {
                     // The model runs one invocation, which is its own whole

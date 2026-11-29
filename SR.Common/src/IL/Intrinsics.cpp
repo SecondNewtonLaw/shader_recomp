@@ -59,6 +59,9 @@ constexpr std::array<IntrinsicSpec, static_cast<std::size_t>(IntrinsicId::Count)
     Make(IntrinsicId::AsyncCopy, "async.copy", 2, 4, 0, 1, Effect::ReadMemory | Effect::WriteMemory),
     Make(IntrinsicId::AsyncWait, "async.wait", 0, 1, 0, 0, Effect::None, true),
     Make(IntrinsicId::ResourceFromValue, "resource.from-value", 1, 1, 1, 1, Effect::None),
+    // A clock read observes state outside the register file: it must not be
+    // removed or merged with another read.
+    Make(IntrinsicId::Clock, "clock.read", 0, 0, 1, 1, Effect::ReadMemory),
     Make(IntrinsicId::Sleep, "sleep", 0, 1, 0, 0, Effect::None),
     Make(IntrinsicId::Yield, "yield", 0, 0, 0, 0, Effect::None),
     Make(IntrinsicId::DebugBreak, "debug.break", 0, 0, 0, 0, Effect::Trap),

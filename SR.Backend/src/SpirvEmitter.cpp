@@ -76,6 +76,7 @@ enum SpvOp : std::uint16_t
     OpAtomicXor = 242,
     OpGroupNonUniformShuffle = 345,
     OpControlBarrier = 224,
+    OpReadClockKHR = 5056,
     OpEmitVertex = 218,
     OpEndPrimitive = 219,
     OpLoad = 61,
@@ -695,6 +696,26 @@ private:
         Op(opcode, operands);
     }
 
+    void EmitExtension(std::string_view text)
+    {
+        std::vector<std::uint32_t> operands;
+        std::uint32_t word = 0;
+        std::uint32_t shift = 0;
+        for (const char character : text)
+        {
+            word |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(character)) << shift;
+            shift += 8;
+            if (shift == 32)
+            {
+                operands.push_back(word);
+                word = 0;
+                shift = 0;
+            }
+        }
+        operands.push_back(word);
+        Op(10, operands); // OpExtension
+    }
+
     struct StageIo
     {
         IL::Space space = IL::Space::Input;
@@ -1063,8 +1084,16 @@ private:
                 return std::unexpected(scope.error());
         }
 
-        // A workgroup barrier takes the Workgroup execution and memory scopes
-        // and the AcquireRelease | WorkgroupMemory semantics, all as constants.
+        // A clock read needs the Subgroup scope as a constant, which cannot be
+        // created once the function section has started. The capability and
+        // the extension are declared in the header.
+        if (UsesIntrinsic(m_module, IL::IntrinsicId::Clock))
+        {
+            const auto scope = U32Constant(3);
+            if (!scope)
+                return std::unexpected(scope.error());
+        }
+
         if (UsesIntrinsic(m_module, IL::IntrinsicId::Barrier))
         {
             const auto scope = U32Constant(2);
@@ -1442,6 +1471,11 @@ private:
         const bool ballot = UsesIntrinsic(m_module, IL::IntrinsicId::WaveBallot) ||
                             UsesIntrinsic(m_module, IL::IntrinsicId::WaveBroadcastFirst);
         const bool shuffle = UsesIntrinsic(m_module, IL::IntrinsicId::WaveShuffle);
+        if (UsesIntrinsic(m_module, IL::IntrinsicId::Clock))
+        {
+            Op(OpCapability, {5055}); // ShaderClockKHR
+            EmitExtension("SPV_KHR_shader_clock");
+        }
         if (ballot || shuffle || needsSubgroupBuiltin)
             Op(OpCapability, {61}); // GroupNonUniform
         if (ballot)
@@ -3479,6 +3513,28 @@ private:
             const std::uint32_t resultId =
                 (resultValue < m_valueIds.size() && m_valueIds[resultValue] != 0) ? m_valueIds[resultValue] : NewId();
             Op(OpLoad, {*resultType, resultId, pointer});
+            m_valueIds[resultValue] = resultId;
+            if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
+                Op(OpStore, {m_spillVars[resultValue], resultId});
+            return {};
+        }
+
+        if (instruction.op == IL::Op::Intrinsic &&
+            instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::Clock))
+        {
+            if (instruction.results.size() != 1)
+                return std::unexpected(EmitError("SR-SPV-113", "a clock read must have one result", instruction.sourcePc));
+            const IL::ValueId resultValue = instruction.results[0];
+            const auto resultType = EmitType(function.values[resultValue].type);
+            if (!resultType)
+                return std::unexpected(resultType.error());
+            const auto scope = U32Constant(3); // Subgroup
+            if (!scope)
+                return std::unexpected(scope.error());
+            const std::uint32_t resultId =
+                (resultValue < m_valueIds.size() && m_valueIds[resultValue] != 0) ? m_valueIds[resultValue]
+                                                                                 : NewId();
+            Op(OpReadClockKHR, {*resultType, resultId, *scope});
             m_valueIds[resultValue] = resultId;
             if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
                 Op(OpStore, {m_spillVars[resultValue], resultId});

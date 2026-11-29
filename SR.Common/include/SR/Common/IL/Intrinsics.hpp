@@ -51,6 +51,7 @@ enum class IntrinsicId : std::uint16_t
     AsyncCopy,
     AsyncWait,
     ResourceFromValue,
+    Clock,
     Sleep,
     Yield,
     DebugBreak,
