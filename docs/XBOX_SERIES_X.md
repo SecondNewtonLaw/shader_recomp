@@ -257,70 +257,22 @@ Each phase ends with something executable, not with a table entry.
    and an unstated layout is refused rather than guessed.
    `gfx1030/typedmubuf` reads 8_8_8_8_UNORM (code 56) and needs 128/255, 1.0, 0.0
    and 64/255 from the fixture word.
-   The d16 variants are blocked by a defect the attempt to lift them exposed, not
-   by the packing: a *plain* `buffer_load_format_xy` of a 16_16_FLOAT surface
-   (unified code 29) returns 512.0 for a field holding 2.0, while the same surface
-   stores correctly (the typed store writes 0x43004000 for the pair 2.0 and 3.5).
-   So the 16-bit float path is wrong on the load side and no fixture had exercised
-   it - the typed-buffer loads that were verified used 8_8_8_8_UNORM and
-   16_16_16_16_UNORM.
-   A hand-emulated widening was then written to replace the conversion (rebase the
-   exponent, move the ten mantissa bits, select the zero and non-finite cases) and
-   the device still returned 512.0. The emitted chain is provably 2.0: the field is
-   `And(load, 0xFFFF)` of a word the same run reads back as 0x43004000, the
-   exponent `And(LShr(field, 10), 31)` is 16, and `16 + 112 << 23` is 0x40000000,
-   with the constants 0x8000, 31, 10, 0x3FF, 13, 23, 112 and 0x7F800000 all present
-   in the pool. Since 512.0 is 0x44000000, the device behaves as if the field were
-   0x6000 - an exponent of 24 rather than 16 - which no step of the emitted code can
-   produce from 0x43004000. The emulation was reverted rather than shipped
-   unexplained.
-   Two hand-written probes then took the suspicion off the converter. A
-   twenty-line module reads word 0 of the test buffer and stores the raw word,
-   the 16-bit mask constant and `OpBitwiseAnd(word, 0xFFFF)`: it prints
-   0x43004000, 65535 and 0x6000 - the mask is right, the input is right, and the
-   AND returns a bit the input does not have. Replacing the AND with
-   `LShr(Shl(word, 16), 16)` returns the same 0x6000, while a store of `word`
-   itself returns 0x43004000 in the same run. Two formulations of the mask
-   agreeing on an impossible value beside a correct store of the input is not
-   arithmetic: those modules read and write one buffer, so the next probe
-   separates them - read through the V# device address, write through the test
-   buffer binding - which tells a lowering artifact of the single-buffer ABI
-   from a driver defect. The d16 forms stay refused and the f16 load keeps its
-   conversion until that probe answers.
-   The separated-buffer probe answered it: reading word 0 through the V# device
-   address and writing the steps through the test-buffer binding reproduces the
-   same 0x6000, so the aliasing is not the cause. A mask sweep then localised it
-   to the input rather than the mask or the width: with `word = 0x43004000`,
-   `And(word, 0xFF)` is 0 (right), `And(word, 0x7FFF)` and `And(word, 0xFFFF)` are
-   both 0x6000 (wrong, bit 13 spuriously set); with `word = 0x00004000` both 16-bit
-   masks are right, and with `word = 0x43000000` both are 0 (right), while the same
-   masks applied to a second word 0x12345678 are right. So the masking works in
-   general and fails for one input: the exact seed the f16 fixtures use, whose
-   high half is 0x4300 and low half 0x4000. Every module involved is hand-written,
-   20 lines, and validates with spirv-val.
-   That is a driver lowering defect, recorded with this minimal reproduction; the
-   d16 forms stay refused behind it, and the f16 load keeps its conversion. A
-   workaround was tried and none of them helped. Each probe below is a
-   hand-written module that validates unless it is said otherwise:
-
-   - byte-granular extraction, `(word & 0xFF) | ((word >> 8) & 0xFF) << 8`: the
-     same 0x6000;
-   - two independent loads of the same address, masked separately: both 0x6000;
-   - reading through the V# device address instead of the SSBO: 0x6000;
-   - a single-bit mask, `And(word, 0x2000)`: 0x2000, for a word whose bit 13 is
-     clear, while `And(word, 0x4000)` is right in the same module.
-
-   A store of the loaded value writes 0x43004000 in these same modules, so the
-   arithmetic sees a value with bit 13 set and the store sees one without it. That
-   is a driver miscompile rather than a masking rule, and the four workarounds
-   above do not avoid it. A fifth attempt - round-tripping the value through a
-   Private variable - was assembled with the variable missing from the entry
-   point interface, so its numbers are not cited here.
-   The d16 forms stay refused behind this (SR-GFX-LIFT-081). Settling it needs a
-   systematic sweep over valid modules (one bit of the seed at a time, each
-   module listed in full) and probably an LLPC report; the f16 load path is not
-   the fault and changing it further would be guesswork.
-   has not folded.
+   The d16 variants stay refused, and the reason recorded here is not a driver
+   defect: an earlier version of this note claimed one, and that claim was
+   wrong. The word `0x43004000` is 1124089856, and the fixtures were seeded with
+   1124098048, which is `0x43006000` - low half `0x6000` (512.0 in half
+   precision), high half `0x4300` (3.5). The plain `buffer_load_format_xy`
+   returned exactly 512.0 and 3.5, which is correct for the word it was given,
+   and every probe that appeared to show a masking defect returned the mask of
+   that same word: `And(0x43006000, 0x2000)` is `0x2000`, and
+   `And(0x43006000, 0xFFFF)` is `0x6000`. So the 16-bit float load path is
+   correct, no driver defect was ever demonstrated, and the workarounds that were
+   tried (shift masks, byte assembly, a second load, a V# device-address read, a
+   Private round trip) were chasing a constant that was never the intended one.
+   The d16 forms are refused because their lift was reverted before it could be
+   verified and the device was left unusable afterwards; the next session re-runs
+   the 16_16_FLOAT fixture with the correct seed (1124089856) on a reset adapter,
+   then re-applies the load and store lift the packing code already implemented.
 
    The numbers say the lifter covers 86% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
