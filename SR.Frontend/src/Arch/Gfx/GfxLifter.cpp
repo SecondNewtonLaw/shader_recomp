@@ -5466,6 +5466,7 @@ private:
         Xor,
         Mskor,
         Exchange,
+        Wrap,
         CompareStore,
         CompareStoreFloat,
         AddFloat,
@@ -5635,6 +5636,59 @@ private:
         return WriteSgpr64(instruction.operands[0], value, instruction.pc);
     }
 
+    // ds_condxchg32_rtn_b64: two 32-bit exchanges on one 64-bit word, each
+    // taken only when the most significant bit of its own data dword is set,
+    // with the previous pair returned. The instruction carries one 64-bit data
+    // pair, so the second data operand the table named was spurious.
+    [[nodiscard]] Result<void> LiftDsCondExchange(const DecodedInstruction& instruction)
+    {
+        const auto index = DsIndex(instruction, instruction.dsOffset0);
+        if (!index)
+            return std::unexpected(index.error());
+        const auto data = DsData(instruction, OperandKind::DsData0, true);
+        if (!data)
+            return std::unexpected(data.error());
+
+        const IL::TypeId u32 = m_module.types.U32();
+        const IL::ValueId old = DsLoad64(instruction, *index);
+        const IL::ValueId oldLow = m_builder.ConvertValue(u32, IL::ConvertOp::Trunc, old, false);
+        const IL::ValueId oldHigh64 =
+            Bin(instruction, IL::BinaryOp::LShr, old, m_builder.ConstantU64(32), m_module.types.U64());
+        const IL::ValueId oldHigh = m_builder.ConvertValue(u32, IL::ConvertOp::Trunc, oldHigh64, false);
+        const IL::ValueId dataLow = m_builder.ConvertValue(u32, IL::ConvertOp::Trunc, *data, false);
+        const IL::ValueId dataHigh64 =
+            Bin(instruction, IL::BinaryOp::LShr, *data, m_builder.ConstantU64(32), m_module.types.U64());
+        const IL::ValueId dataHigh = m_builder.ConvertValue(u32, IL::ConvertOp::Trunc, dataHigh64, false);
+
+        const auto exchange = [&](IL::ValueId value, IL::ValueId previous) -> IL::ValueId {
+            const IL::ValueId signBit =
+                Bin(instruction, IL::BinaryOp::And, value, m_builder.ConstantU32(0x80000000u));
+            const IL::ValueId set = m_builder.CompareValue(IL::CompareOp::UNe, signBit,
+                                                           m_builder.ConstantU32(0), false);
+            return m_builder.SelectValue(u32, set, value, previous, false);
+        };
+
+        DsPutDword(instruction, *index, exchange(dataLow, oldLow));
+        DsPutDword(instruction, DsDwordAt(instruction, *index, 1), exchange(dataHigh, oldHigh));
+        DsWriteVgprPair(instruction, DsOperand(instruction, OperandKind::DsDest).value, old);
+        return {};
+    }
+
+    // v_mbcnt_hi_u32_b32 dst, src0, src1: the set bits of the high half of the
+    // mask below this lane, plus src1. The model's workgroup is one wave of at
+    // most 32 lanes, so no bit of the high half lies below any lane and the
+    // result is src1 exactly.
+    [[nodiscard]] Result<void> LiftMbcntHigh(const DecodedInstruction& instruction)
+    {
+        if (instruction.operandCount < 3)
+            return std::unexpected(
+                LiftError("SR-GFX-LIFT-077", "mbcnt_hi has too few operands", instruction.pc));
+        const auto carry = ReadBits(instruction.operands[2], instruction.pc);
+        if (!carry)
+            return std::unexpected(carry.error());
+        return WriteDest(instruction.operands[0], *carry, instruction.pc);
+    }
+
     // A workgroup barrier: the LDS writes before it are visible to every
     // invocation of the workgroup after it.
     [[nodiscard]] Result<void> LiftBarrier(const DecodedInstruction& instruction)
@@ -5773,7 +5827,8 @@ private:
             return std::unexpected(data0.error());
 
         const bool needsSecond = kind == DsAtomicKind::Mskor || kind == DsAtomicKind::CompareStore ||
-                                 kind == DsAtomicKind::CompareStoreFloat;
+                                 kind == DsAtomicKind::CompareStoreFloat ||
+                                 kind == DsAtomicKind::Wrap;
         IL::ValueId data1 = IL::InvalidValue;
         if (needsSecond)
         {
@@ -5867,6 +5922,18 @@ private:
         {
             const IL::ValueId equal = m_builder.CompareValue(IL::CompareOp::UEq, old, *data0, false);
             result = m_builder.SelectValue(uintType, equal, data1, old, false);
+            break;
+        }
+        case DsAtomicKind::Wrap:
+        {
+            // ds_wrap_rtn_b32: subtract the first data operand when the memory
+            // word is at least that large, otherwise add the second one. The
+            // old word is returned, so a ring buffer can tell it wrapped.
+            const IL::ValueId enough =
+                m_builder.CompareValue(IL::CompareOp::UGe, old, *data0, false);
+            const IL::ValueId subtracted = Bin(instruction, IL::BinaryOp::ISub, old, *data0, uintType);
+            const IL::ValueId wrapped = Bin(instruction, IL::BinaryOp::IAdd, old, data1, uintType);
+            result = m_builder.SelectValue(uintType, enough, subtracted, wrapped, false);
             break;
         }
         case DsAtomicKind::CompareStoreFloat:
@@ -6187,6 +6254,10 @@ private:
             return LiftDsAtomic(instruction, DsAtomicKind::CompareStore, false, false);
         case Op::DsCmpstoreRtnB32:
             return LiftDsAtomic(instruction, DsAtomicKind::CompareStore, false, true);
+        case Op::DsWrapRtnB32:
+            return LiftDsAtomic(instruction, DsAtomicKind::Wrap, false, true);
+        case Op::DsCondxchg32RtnB64:
+            return LiftDsCondExchange(instruction);
         case Op::DsCmpstF32:
             return LiftDsAtomic(instruction, DsAtomicKind::CompareStoreFloat, false, false);
         case Op::DsCmpstRtnF32:
@@ -10610,6 +10681,8 @@ private:
             return LiftScalarControl(instruction);
         case Op::V_MbcntLoU32B32:
             return LiftMbcnt(instruction);
+        case Op::V_MbcntHiU32B32:
+            return LiftMbcntHigh(instruction);
         case Op::V_CmpClassF16:
             return LiftClassCompare(instruction, CompareValueKind::F16, false);
         case Op::V_CmpClassF32:

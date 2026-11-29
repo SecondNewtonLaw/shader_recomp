@@ -1218,6 +1218,60 @@ TEST_CASE("swizzle permutes lanes with its immediate", "[gfx][wave]")
 #endif
 }
 
+TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("dsmisc.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the wrap fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // wrap 10 - 4 = 6 with 10 returned, then 3 - 5 wrapped to 3 + 100 with 3
+    // returned; the exchange replaces only the dword whose data MSB is set and
+    // returns the pair it replaced; mbcnt_hi of the full mask plus 5 is 5.
+    const std::array<std::uint32_t, 9> expected = {10u,        6u,          3u,          103u,
+                                                  0x11111111u, 0x22222222u, 0x80000005u, 0x22222222u,
+                                                  5u};
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        INFO("dword " << i);
+        REQUIRE(execution->buffer.at(static_cast<std::uint32_t>(i)) == expected[i]);
+    }
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("s_memtime reads the shader clock", "[gfx][clock]")
 {
 #if !defined(SR_CORPUS_ROOT)

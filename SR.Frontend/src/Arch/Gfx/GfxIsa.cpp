@@ -730,7 +730,7 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Ds, 120, Op::DsLoad2addrStride64B64, "ds_read2st64_b64",
          {OperandKind::DsDest, OperandKind::DsAddr, OperandKind::DsData0, OperandKind::DsData1}),
     Make(Encoding::Ds, 126, Op::DsCondxchg32RtnB64, "ds_condxchg32_rtn_b64",
-         {OperandKind::DsDest, OperandKind::DsAddr, OperandKind::DsData0, OperandKind::DsData1}),
+         {OperandKind::DsDest, OperandKind::DsAddr, OperandKind::DsData0}),
     Make(Encoding::Ds, 160, Op::DsStoreB8D16Hi, "ds_write_b8_d16_hi",
          {OperandKind::DsDest, OperandKind::DsAddr, OperandKind::DsData0, OperandKind::DsData1}),
     Make(Encoding::Ds, 161, Op::DsStoreB16D16Hi, "ds_write_b16_d16_hi",
