@@ -39,3 +39,31 @@ for ($i = 0; $i -lt $expected.Count; ++$i) {
 }
 
 Write-Host "PASS: level 1 sampled through image_sample_l (101, 102) and level 0 through image_sample_lz (1)"
+
+# image_sample_b adds its bias to the level the implementation computes. A
+# compute invocation has no cross-invocation derivative, so the computed level is
+# zero and bias 1.0 must reach level 1 while the plain sample beside it stays at
+# level 0.
+$biasFixture = Join-Path $root "tests/corpus/gfx1030/imagesampleb.hsaco"
+$biasTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imagesampleb.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --spirv $biasTranslated $biasFixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the biased sample fixture did not translate"
+    exit 1
+}
+$biasRun = & $vkrun $biasTranslated 3 --vsharp 0 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the biased sample fixture did not run: $biasRun"
+    exit 1
+}
+$biasWords = @((($biasRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+for ($i = 0; $i -lt $expected.Count; ++$i) {
+    $actual = if ($i -lt $biasWords.Count) { $biasWords[$i] } else { "<missing>" }
+    if ($actual -ne "$($expected[$i])") {
+        Write-Host "FAIL: biased dword ${i}: expected $($expected[$i]), got $actual"
+        Write-Host "      device: $($biasWords -join ' ')"
+        exit 1
+    }
+}
+
+Write-Host "PASS: image_sample_b with bias 1.0 selected level 1 (101, 102) while the plain sample stayed at level 0 (1)"

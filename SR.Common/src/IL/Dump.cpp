@@ -88,6 +88,7 @@ std::string DescribePayload(const Module& module, PayloadId id)
                 return "buffer set=" + std::to_string(value.set) + " binding=" + std::to_string(value.binding);
             else if constexpr (std::is_same_v<T, ImageAccessDesc>)
                 return "image set=" + std::to_string(value.set) + " binding=" + std::to_string(value.binding) +
+                       (value.sampleMode != 0 ? " sample=" + std::to_string(value.sampleMode) : std::string()) +
                        (value.sampled ? " sampler=" + std::to_string(value.samplerBinding) : std::string()) +
                        " component=" + std::to_string(value.component) +
                        (value.atomic ? " atomic=" + std::to_string(static_cast<int>(value.atomicKind)) : std::string());

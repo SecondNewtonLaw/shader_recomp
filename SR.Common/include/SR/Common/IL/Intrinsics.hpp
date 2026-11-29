@@ -297,6 +297,9 @@ struct ImageAccessDesc
     std::uint8_t format = 0;
     // The gathered channel of a gather4; `component` selects the texel.
     std::uint8_t channel = 0;
+    // How a sampled read uses its extra operands: 0 reads level zero, 1 takes an
+    // explicit level, 2 takes a gradient pair (four operands) and 3 takes a bias.
+    std::uint8_t sampleMode = 0;
     // The read-modify-write, when the access is an atomic.
     bool atomic = false;
     AtomicKind atomicKind = AtomicKind::Add;

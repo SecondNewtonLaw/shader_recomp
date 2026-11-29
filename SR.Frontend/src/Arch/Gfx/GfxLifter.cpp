@@ -3875,7 +3875,7 @@ private:
         if (instruction.op != Op::ImageLoad &&
             instruction.op != Op::ImageStore && instruction.op != Op::ImageSample &&
             instruction.op != Op::ImageSampleL && instruction.op != Op::ImageSampleLz &&
-            instruction.op != Op::ImageSampleD &&
+            instruction.op != Op::ImageSampleB && instruction.op != Op::ImageSampleD &&
             instruction.op != Op::ImageGetResinfo &&
             instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 && !atomicKind)
         {
@@ -3923,8 +3923,8 @@ private:
         // resinfo and atomics use the surface directly; gather4 goes through
         // the sampler.
         const bool sampled = instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleL ||
-                             instruction.op == Op::ImageSampleLz || instruction.op == Op::ImageSampleD ||
-                             instruction.op == Op::ImageGather4;
+                             instruction.op == Op::ImageSampleLz || instruction.op == Op::ImageSampleB ||
+                             instruction.op == Op::ImageSampleD || instruction.op == Op::ImageGather4;
         std::uint32_t binding = 0;
         for (std::size_t i = 0; i < m_imageBindings.size(); ++i)
         {
@@ -4045,6 +4045,12 @@ private:
             access.dimensions = 2;
             access.sampled = sampled;
             access.channel = static_cast<std::uint8_t>(gatherChannel);
+            // The level and the bias occupy the same address dword; which one
+            // it is travels with the access, not with the operand count.
+            access.sampleMode = instruction.op == Op::ImageSampleL   ? 1u
+                                : instruction.op == Op::ImageSampleD ? 2u
+                                : instruction.op == Op::ImageSampleB ? 3u
+                                                                     : 0u;
             const IL::PayloadId payload = m_module.payloads.Add(access);
 
             // image_sample_lz asks for level zero, which is the level the
@@ -4052,7 +4058,8 @@ private:
             // two-coordinate form like a plain sample.
             if (instruction.op == Op::ImageLoad ||
                 instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleLz ||
-                instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleD)
+                instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
+                instruction.op == Op::ImageSampleD)
             {
                 std::vector<IL::ValueId> coordinates{*x, *y};
                 if (instruction.op == Op::ImageSampleD)
@@ -4069,9 +4076,9 @@ private:
                         coordinates.push_back(*value);
                     }
                 }
-                if (instruction.op == Op::ImageSampleL)
+                if (instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB)
                 {
-                    // The level is the third address dword.
+                    // The level (or the bias) is the third address dword.
                     Operand level = *vaddrOperand;
                     level.value += 2;
                     const auto levelValue = ReadBits(level, instruction.pc);

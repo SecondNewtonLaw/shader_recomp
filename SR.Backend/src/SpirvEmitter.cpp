@@ -3205,6 +3205,55 @@ private:
                     return {};
                 }
 
+                if (access->sampleMode == 3u)
+                {
+                    // A bias selects no level by itself: the implementation adds
+                    // it to the level it computes from derivatives. Only a
+                    // fragment stage has those; every other stage this pipeline
+                    // accepts computes level zero, so the bias is materialised as
+                    // the explicit level. A compute stage cannot use the implicit
+                    // form at all without a derivative group, and this device
+                    // ignores the bias operand there (bias 100 selected level 0),
+                    // which is why the model does not rely on it.
+                    if (instruction.operands.size() != 3)
+                        return std::unexpected(
+                            EmitError("SR-SPV-123", "a biased sample needs one bias operand", instruction.sourcePc));
+                    const auto bias = ValueId(function, instruction.operands[2]);
+                    if (!bias)
+                        return std::unexpected(
+                            EmitError("SR-SPV-123", "invalid sample bias", instruction.sourcePc));
+                    const std::uint32_t biasFloat = NewId();
+                    Op(OpBitcast, {m_imageVec4Element, biasFloat, *bias});
+
+                    const std::uint32_t texel = NewId();
+                    if (ExecutionModel(m_module.stage) == 4 /* Fragment */)
+                    {
+                        Op(OpImageSampleImplicitLod, {m_imageVec4, texel, sampledObject, floatCoordinate,
+                                                      1 /* Bias */, biasFloat});
+                    }
+                    else
+                    {
+                        Op(OpImageSampleExplicitLod, {m_imageVec4, texel, sampledObject, floatCoordinate,
+                                                      2 /* Lod */, biasFloat});
+                    }
+                    const std::uint32_t component = NewId();
+                    Op(OpCompositeExtract, {m_imageVec4Element, component, texel,
+                                            static_cast<std::uint32_t>(access->component & 3)});
+
+                    const IL::ValueId resultValue = instruction.results[0];
+                    const auto resultType = EmitType(function.values[resultValue].type);
+                    if (!resultType)
+                        return std::unexpected(resultType.error());
+                    const std::uint32_t resultId =
+                        (resultValue < m_valueIds.size() && m_valueIds[resultValue] != 0) ? m_valueIds[resultValue]
+                                                                                         : NewId();
+                    Op(OpBitcast, {*resultType, resultId, component});
+                    m_valueIds[resultValue] = resultId;
+                    if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
+                        Op(OpStore, {m_spillVars[resultValue], resultId});
+                    return {};
+                }
+
                 std::uint32_t levelId = m_imageZeroLod;
                 if (instruction.operands.size() == 3)
                 {

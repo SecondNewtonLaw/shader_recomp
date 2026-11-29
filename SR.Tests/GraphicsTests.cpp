@@ -1334,6 +1334,91 @@ TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
 #endif
 }
 
+TEST_CASE("a biased sample carries its bias", "[gfx][image]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagesampleb.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the biased sample fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    options.userDataFromPush = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // The bias travels with the access as sample mode 3, and it is the same
+    // third address dword an explicit level uses.
+    std::size_t biased = 0;
+    std::size_t plain = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageSample))
+                    continue;
+                const auto* access = instruction.payload != SR::IL::NoPayload
+                                         ? std::get_if<SR::IL::ImageAccessDesc>(
+                                               &module->payloads.Get(instruction.payload))
+                                         : nullptr;
+                REQUIRE(access != nullptr);
+                if (access->sampleMode == 3u)
+                    ++biased;
+                else if (access->sampleMode == 0u)
+                    ++plain;
+            }
+        }
+    }
+    REQUIRE(biased == 4u);
+    REQUIRE(plain == 4u);
+
+    // The interpreter models one level, so both samples read its texel; the
+    // bias is proved on the device by tests/images.ps1.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.imageExtents[8] = {4, 4};
+    const std::uint64_t texel = (static_cast<std::uint64_t>(8) << 40);
+    executionOptions.images[texel] = {0x3F800000u, 0x40000000u, 0x40400000u, 0x40800000u};
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    const auto word = [&](std::uint32_t index) {
+        const auto found = execution->buffer.find(index);
+        return found == execution->buffer.end() ? 0u : found->second;
+    };
+    REQUIRE(word(0) == 0x3F800000u);
+    REQUIRE(word(2) == 0x3F800000u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("an explicit level reaches the sample", "[gfx][image]")
 {
 #if !defined(SR_CORPUS_ROOT)
@@ -1422,10 +1507,10 @@ TEST_CASE("a decoded image variant is refused by name", "[gfx][image]")
 #if !defined(SR_CORPUS_ROOT)
     SUCCEED("SR_CORPUS_ROOT is not defined");
 #else
-    const auto bytes = ReadFile(Fixture("imagesampleb.hsaco"));
+    const auto bytes = ReadFile(Fixture("imagesamplec.hsaco"));
     if (bytes.empty())
     {
-        SUCCEED("the biased sample fixture is not present");
+        SUCCEED("the comparison sample fixture is not present");
         return;
     }
 
@@ -1441,7 +1526,7 @@ TEST_CASE("a decoded image variant is refused by name", "[gfx][image]")
     // The whole image table is decoded now, so a variant the model does not
     // carry is named instead of being reported as an unknown opcode.
     INFO(SR::ToString(module.error()));
-    REQUIRE(module.error().message.find("image_sample_b") != std::string::npos);
+    REQUIRE(module.error().message.find("image_sample_c") != std::string::npos);
 #endif
 }
 
