@@ -737,6 +737,7 @@ private:
                                                  pc));
             }
             m_builder.Store(Slot(m_sgprSlots, destination.value, IL::RegisterClass::Sgpr), value, pc);
+            m_sgprConstants[destination.value] = ConstantBitsOf(value);
             return {};
         case OperandKind::Vgpr:
             m_builder.Store(Slot(m_vgprSlots, destination.value, IL::RegisterClass::Vgpr), value, pc);
@@ -755,6 +756,7 @@ private:
                                              pc));
         }
         m_builder.Store(Slot(m_sgprSlots, index, IL::RegisterClass::Sgpr), value, pc);
+        m_sgprConstants[index] = ConstantBitsOf(value);
         return {};
     }
 
@@ -2354,6 +2356,27 @@ private:
         }
         return WriteDest(instruction.operands[0], value, instruction.pc);
     }
+
+    // The bits of a value that is a constant, so a quantity a program states
+    // once can size something that SPIR-V requires to be constant.
+    [[nodiscard]] std::optional<std::uint32_t> ConstantBitsOf(IL::ValueId id) const
+    {
+        for (const IL::Function& function : m_module.functions)
+        {
+            if (id >= function.values.size())
+                continue;
+            const IL::Value& value = function.values[id];
+            if (value.kind != IL::ValueKind::Constant || value.index >= m_module.constants.size())
+                continue;
+            return static_cast<std::uint32_t>(m_module.constants[value.index].bits);
+        }
+        return std::nullopt;
+    }
+
+    // What each scalar register held when its last write was a constant. A
+    // quantity a program states once - NGG's allocation request, for one - can
+    // then size something SPIR-V requires to be a constant.
+    std::array<std::optional<std::uint32_t>, 256> m_sgprConstants{};
 
     [[nodiscard]] IL::TypeId F64Type() { return m_module.types.Float(IL::FloatFormat::F64); }
 
@@ -5726,7 +5749,9 @@ private:
 
         const std::uint32_t dword = byteOffset / 4;
         const std::uint32_t slot = dword / (4 * registers);
-        if (slot >= m_options.geometryOutputVertices)
+        // The declared capacity, not the option: an NGG program's allocation
+        // request can raise it above what the pipeline supplied.
+        if (slot >= m_module.executionModes.outputVertices)
             return std::unexpected(LiftError("SR-GFX-LIFT-066",
                                              "geometry staged vertex " + std::to_string(slot) +
                                                  " is outside the vertex budget",
@@ -7675,8 +7700,26 @@ private:
 
             if (id == 3) // MSG_GS_DONE
                 return {};
-            if (id == 9) // MSG_GS_ALLOC_REQ: the allocation is wave state
+            if (id == 9) // MSG_GS_ALLOC_REQ
+            {
+                // NGG states how many vertices the wave will publish in s3
+                // before the request. The vertex and primitive arrays in SPIR-V
+                // are sized by constants, so the count is used only when the
+                // program states it as one; a run-time count leaves the declared
+                // maximums at the staging capacity the pipeline supplies.
+                if (m_options.mesh && m_module.stage == IL::Stage::Mesh)
+                {
+                    if (const auto count = m_sgprConstants[3];
+                        count && *count >= 3u && *count <= 64u)
+                    {
+                        m_module.executionModes.meshVertices = *count;
+                        m_module.executionModes.meshPrimitives = *count - 2u;
+                        // The staging area holds one slot per vertex.
+                        m_module.executionModes.outputVertices = *count;
+                    }
+                }
                 return {};
+            }
 
             if (id == 2) // MSG_GS
             {

@@ -99,6 +99,7 @@ foreach ($case in $cases) {
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")
         "meshngg" = @("--test-abi", "--mesh", "--gs-output-registers", "2")
         "meshngg2" = @("--test-abi", "--mesh", "--gs-output-registers", "2", "--gs-vertices", "4")
+        "meshnggalloc" = @("--test-abi", "--mesh", "--gs-output-registers", "2")
         "divfix" = @("--test-abi")
         "mubufatomicops" = @("--test-abi", "--user-data-push", "5")
         "scalarcmpk" = @("--test-abi")
@@ -115,7 +116,7 @@ foreach ($case in $cases) {
         if ($name -eq "triangle" -or $name -eq "empty") { $stage = "vertex" }
         if ($name -eq "solid") { $stage = "fragment" }
         if ($name -eq "geometry" -or $name -eq "geometry_read" -or $name -eq "geometry_staged") { $stage = "geometry" }
-        if ($name -eq "meshngg" -or $name -eq "meshngg2") { $stage = "mesh" }
+        if ($name -eq "meshngg" -or $name -eq "meshngg2" -or $name -eq "meshnggalloc") { $stage = "mesh" }
 
         $jobs += [pscustomobject]@{
             Target = "$($case.Directory)/$name"

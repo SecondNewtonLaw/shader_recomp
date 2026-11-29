@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1`: 116 of 119 fixtures translated and driver-accepted, three refused by design; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; two mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1`: 117 of 120 fixtures translated and driver-accepted, three refused by design; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -273,8 +273,14 @@ Each phase ends with something executable, not with a table entry.
    the staging capacity from `--gs-vertices` and the strip's maximum from it.
    `gfx1030/meshngg` exports three vertices and publishes one triangle;
    `gfx1030/meshngg2` exports four and publishes two, both device-verified.
-   Limitation: position only, and the vertex/primitive arrays are sized by the
-   staging capacity rather than by a program that names its own limits.
+   The allocation request is decoded too: `MSG_GS_ALLOC_REQ` (message 9) states
+   the vertex count in `s3`, and when the program sets it to a constant the
+   declared `OutputVertices`/`OutputPrimitivesEXT` and the staging area come from
+   it instead of `--gs-vertices`. `gfx1030/meshnggalloc` sets `s3 = 4` and lifts
+   with no vertex budget at all, declaring four vertices and two primitives; a
+   run-time count leaves the maximums at the pipeline's staging capacity, because
+   SPIR-V states the array sizes as constants.
+   Limitation: position only.
 10. **Comparison sampling (done).** `image_sample_c` reads the depth surface the
    harness binds at set 0 binding 9 through a comparison sampler at binding 24
    (`compareEnable`, `VK_COMPARE_OP_LESS`), with the plain samplers left at 16 so

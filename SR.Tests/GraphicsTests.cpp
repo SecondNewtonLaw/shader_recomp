@@ -2060,6 +2060,62 @@ TEST_CASE("the half divide fixup and the double fused step", "[gfx][divide]")
 #endif
 }
 
+TEST_CASE("an allocation request sizes the mesh", "[gfx][mesh]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("meshnggalloc.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the allocation request fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    // No vertex budget from the pipeline: the program's allocation request names
+    // four vertices and a strip of four closes two triangles.
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.mesh = true;
+    options.geometryOutputRegisters = 2;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(module->stage == SR::IL::Stage::Mesh);
+    REQUIRE(module->executionModes.meshVertices == 4u);
+    REQUIRE(module->executionModes.meshPrimitives == 2u);
+    REQUIRE(module->executionModes.outputVertices == 4u);
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    REQUIRE(execution->meshVertexCount == 4u);
+    REQUIRE(execution->meshPrimitiveCount == 2u);
+    REQUIRE(execution->meshPrimitives[0] == std::array<std::uint32_t, 3>{0u, 1u, 2u});
+    REQUIRE(execution->meshPrimitives[1] == std::array<std::uint32_t, 3>{1u, 2u, 3u});
+    REQUIRE(execution->buffer.at(0) == 0xA110Cu);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a mesh publishes what the program exported", "[gfx][mesh]")
 {
 #if !defined(SR_CORPUS_ROOT)

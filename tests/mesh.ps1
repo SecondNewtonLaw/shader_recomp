@@ -81,5 +81,25 @@ if ($fourWords[0] -ne "24589") {
     exit 1
 }
 
+# A program that names its own allocation request sizes the mesh: s3 carries the
+# count and MSG_GS_ALLOC_REQ passes it, so no --gs-vertices is needed here.
+$alloc = Join-Path $root "tests/corpus/gfx1030/meshnggalloc.hsaco"
+$allocTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_meshnggalloc.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --mesh --gs-output-registers 2 --spirv $allocTranslated $alloc *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the allocation request fixture did not translate"
+    exit 1
+}
+$allocOutput = & $vkrun $allocTranslated 2 --mesh 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the allocation request module did not run: $allocOutput"
+    exit 1
+}
+$allocWords = @((($allocOutput -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($allocWords[0] -ne "659724") {
+    Write-Host "FAIL: the allocation request mesh expected 659724 (0xA110C), got '$($allocWords -join ' ')'"
+    exit 1
+}
+
 Write-Host "PASS: the mesh pipeline ran the hand-written modules and the translated NGG fixtures"
-Write-Host "      (three exports -> one triangle, four exports -> two, marker 0x600D)"
+Write-Host "      (three exports -> one triangle, four exports -> two, and an allocation request sizing itself)"
