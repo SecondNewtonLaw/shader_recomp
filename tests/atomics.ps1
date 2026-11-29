@@ -23,7 +23,7 @@ if ($words[0] -ne "15" -or $words[1] -ne "10") {
 $fixture = Join-Path $root "tests/corpus/gfx1030/mubufatomicops.hsaco"
 $translated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_mubufatomicops.spv"
 $compiler = Join-Path $root "bin/debug/shader-recomp.exe"
-& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 4 --spirv $translated $fixture *> $null
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 5 --spirv $translated $fixture *> $null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "FAIL: the translated atomic fixture did not compile"
     exit 1

@@ -1352,7 +1352,8 @@ TEST_CASE("buffer atomics return the value they replaced", "[gfx][buffers]")
 
     SR::Frontend::Gfx::LiftOptions options;
     options.testAbi = true;
-    options.userData.assign(4, 0u);
+    // s0..s3 hold the descriptor and s4 the (zero) offset register.
+    options.userData.assign(5, 0u);
     options.userDataFromPush = true;
     auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
     std::string liftError;

@@ -94,7 +94,7 @@ foreach ($case in $cases) {
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")
         "meshngg" = @("--test-abi", "--mesh", "--gs-output-registers", "2")
         "divfix" = @("--test-abi")
-        "mubufatomicops" = @("--test-abi", "--user-data-push", "4")
+        "mubufatomicops" = @("--test-abi", "--user-data-push", "5")
         "scalarcmpk" = @("--test-abi")
     }
 
