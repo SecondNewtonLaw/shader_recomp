@@ -306,6 +306,8 @@ int main(int argc, char** argv)
         addressInfo.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
         addressInfo.buffer = buffer;
         const VkDeviceAddress address = vkGetBufferDeviceAddress(device.logical, &addressInfo);
+        // On stderr, so the word stream on stdout stays parseable.
+        std::cerr << "device address 0x" << std::hex << address << std::dec << '\n';
         if (vsharpAt + 3 < pushData.size())
         {
             // A V# for the bound buffer: base address, then the record count.
