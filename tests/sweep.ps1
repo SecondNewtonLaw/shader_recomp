@@ -96,6 +96,7 @@ foreach ($case in $cases) {
         "divfix" = @("--test-abi")
         "mubufatomicops" = @("--test-abi", "--user-data-push", "5")
         "scalarcmpk" = @("--test-abi")
+        "globalnarrow" = @("--test-abi")
     }
 
     # Fixtures whose translation is expected to be refused today: they are

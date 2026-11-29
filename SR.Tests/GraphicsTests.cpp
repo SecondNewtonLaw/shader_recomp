@@ -1334,6 +1334,66 @@ TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
 #endif
 }
 
+TEST_CASE("the flat table carries the byte, short, run and d16 forms", "[gfx][buffers]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("globalnarrow.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the global narrow fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // Bytes 0..7 the dwordx2 store, byte 9 the byte store into dword 2, bytes
+    // 16..31 the dwordx4 store with the d16 high half replacing dword 7's
+    // high half, then the results the shader stores at bytes 32..68.
+    const std::array<std::uint32_t, 17> expected = {
+        0xAABBCCDDu, 0x11223344u, 0x00007F00u, 0u,        0x10101010u, 0x20202020u,
+        0x30303030u, 0xBEEF4040u, 0xAABBCCDDu, 0x11223344u, 0x0000007Fu, 0x0000AABBu,
+        0x10101010u, 0x20202020u, 0x30303030u, 0xDEADAABBu, 0xBEEF4040u};
+    // The shader never writes dword 3, so an absent word reads as zero.
+    const auto word = [&](std::uint32_t index) {
+        const auto found = execution->buffer.find(index);
+        return found == execution->buffer.end() ? 0u : found->second;
+    };
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        INFO("dword " << i);
+        REQUIRE(word(static_cast<std::uint32_t>(i)) == expected[i]);
+    }
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("buffer atomics return the value they replaced", "[gfx][buffers]")
 {
 #if !defined(SR_CORPUS_ROOT)

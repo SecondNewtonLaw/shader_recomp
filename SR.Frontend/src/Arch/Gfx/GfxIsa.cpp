@@ -528,6 +528,49 @@ constexpr std::array kGfx10 = {
          {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
     Make(Encoding::Flat, 28, Op::GlobalStoreB32, "global_store_dword",
          {OperandKind::FlatVaddr, OperandKind::FlatData, OperandKind::FlatOffset12}),
+    // The rest of the gfx10 FLAT table: the same opcode numbers carry the
+    // global_* spellings (the flat_* and scratch_* aliases share them), and
+    // the operands were measured one instruction at a time with llvm-mc.
+    Make(Encoding::Flat, 8, Op::GlobalLoadU8, "global_load_ubyte",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 9, Op::GlobalLoadI8, "global_load_sbyte",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 10, Op::GlobalLoadU16, "global_load_ushort",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 11, Op::GlobalLoadI16, "global_load_sshort",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 13, Op::GlobalLoadB64, "global_load_dwordx2",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 14, Op::GlobalLoadB128, "global_load_dwordx4",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 15, Op::GlobalLoadB96, "global_load_dwordx3",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 32, Op::GlobalLoadD16U8, "global_load_ubyte_d16",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 33, Op::GlobalLoadD16HiU8, "global_load_ubyte_d16_hi",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 34, Op::GlobalLoadD16I8, "global_load_sbyte_d16",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 35, Op::GlobalLoadD16HiI8, "global_load_sbyte_d16_hi",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 36, Op::GlobalLoadD16B16, "global_load_short_d16",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 37, Op::GlobalLoadD16HiB16, "global_load_short_d16_hi",
+         {OperandKind::FlatVdst, OperandKind::FlatVaddr, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 24, Op::GlobalStoreB8, "global_store_byte",
+         {OperandKind::FlatVaddr, OperandKind::FlatData, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 25, Op::GlobalStoreD16HiB8, "global_store_byte_d16_hi",
+         {OperandKind::FlatVaddr, OperandKind::FlatData, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 26, Op::GlobalStoreB16, "global_store_short",
+         {OperandKind::FlatVaddr, OperandKind::FlatData, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 27, Op::GlobalStoreD16HiB16, "global_store_short_d16_hi",
+         {OperandKind::FlatVaddr, OperandKind::FlatData, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 29, Op::GlobalStoreB64, "global_store_dwordx2",
+         {OperandKind::FlatVaddr, OperandKind::FlatData, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 30, Op::GlobalStoreB128, "global_store_dwordx4",
+         {OperandKind::FlatVaddr, OperandKind::FlatData, OperandKind::FlatOffset12}),
+    Make(Encoding::Flat, 31, Op::GlobalStoreB96, "global_store_dwordx3",
+         {OperandKind::FlatVaddr, OperandKind::FlatData, OperandKind::FlatOffset12}),
     // Data-share (LDS).
     Make(Encoding::Ds, 0, Op::DsAddU32, "ds_add_u32",
          {OperandKind::DsDest, OperandKind::DsAddr, OperandKind::DsData0, OperandKind::DsData1}),
@@ -5609,13 +5652,24 @@ Result<DecodedInstruction> Decode(std::span<const std::uint32_t> words, Arch arc
             operand.value = Extract(wide, 48, 7);
             break;
         case OperandKind::FlatOffset12:
+        {
+            // The FLAT offset is a signed 12-bit immediate (a MUBUF offset is
+            // unsigned, which is why this lives on the FLAT kinds): `offset:-2`
+            // must reach the lift as -2, not as 4094.
             operand.kind = OperandKind::GlobalIoffset;
-            operand.value = Extract(wide, 0, 12);
+            const std::int32_t signedValue =
+                static_cast<std::int32_t>(Extract(wide, 0, 12) << 20) >> 20;
+            operand.value = static_cast<std::uint32_t>(signedValue);
             break;
+        }
         case OperandKind::FlatOffset13:
+        {
             operand.kind = OperandKind::GlobalIoffset;
-            operand.value = Extract(wide, 0, 13);
+            const std::int32_t signedValue =
+                static_cast<std::int32_t>(Extract(wide, 0, 13) << 19) >> 19;
+            operand.value = static_cast<std::uint32_t>(signedValue);
             break;
+        }
         case OperandKind::GlobalVdst:
             operand.kind = OperandKind::GlobalVdst;
             operand.value = Extract(wide, 32, 8);
