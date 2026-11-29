@@ -5577,27 +5577,44 @@ private:
         return {};
     }
 
-    // Mesh: the program end closes the one triangle the model builds from the
-    // emitted vertices and announces both counts. A larger primitive list needs
-    // the strip assembly the geometry path has not built either.
-    [[nodiscard]] Result<void> PublishMeshTriangle(const DecodedInstruction& instruction)
+    // Mesh: the program end closes the strip the emitted vertices form and
+    // announces both counts. The counts come from the program - the number of
+    // staged exports - not from the pipeline, so a program that emits four
+    // vertices publishes two triangles and one that emits three publishes one.
+    // Slots beyond the announced count are written anyway and are ignored by the
+    // implementation, which is why the writes need no branch: a triangle strip
+    // names vertex i, i+1 and i+2 for primitive i.
+    [[nodiscard]] Result<void> PublishMeshPrimitives(const DecodedInstruction& instruction)
     {
-        if (m_options.meshPrimitives != 1u)
-            return std::unexpected(
-                LiftError("SR-GFX-LIFT-078",
-                          "only one mesh primitive is modelled; a larger list needs strip assembly",
-                          instruction.pc));
+        const std::uint32_t slots = m_module.executionModes.meshPrimitives;
+        const IL::TypeId u32 = m_module.types.U32();
         const IL::ValueId emitted =
-            m_builder.Load(m_module.types.U32(), GeometryEmittedSlot(), instruction.pc);
-        m_builder.IntrinsicVoid(IL::IntrinsicId::MeshPrimitiveVertices,
-                                {m_builder.ConstantU32(0),
-                                 m_builder.ConstantU32(0),
-                                 m_builder.ConstantU32(1),
-                                 m_builder.ConstantU32(2)},
-                                IL::NoPayload,
-                                instruction.pc);
+            m_builder.Load(u32, GeometryEmittedSlot(), instruction.pc);
+
+        // A strip needs three vertices; below that there is nothing to publish.
+        const IL::ValueId enough =
+            m_builder.CompareValue(IL::CompareOp::UGe, emitted, m_builder.ConstantU32(3), false);
+        const IL::ValueId span = Bin(instruction, IL::BinaryOp::ISub, emitted, m_builder.ConstantU32(2));
+        IL::ValueId count = m_builder.SelectValue(u32, enough, span, m_builder.ConstantU32(0), false);
+        if (slots != 0)
+        {
+            const IL::ValueId within =
+                m_builder.CompareValue(IL::CompareOp::ULe, count, m_builder.ConstantU32(slots), false);
+            count = m_builder.SelectValue(u32, within, count, m_builder.ConstantU32(slots), false);
+        }
+
+        for (std::uint32_t primitive = 0; primitive < slots; ++primitive)
+        {
+            m_builder.IntrinsicVoid(IL::IntrinsicId::MeshPrimitiveVertices,
+                                    {m_builder.ConstantU32(primitive),
+                                     m_builder.ConstantU32(primitive),
+                                     m_builder.ConstantU32(primitive + 1),
+                                     m_builder.ConstantU32(primitive + 2)},
+                                    IL::NoPayload,
+                                    instruction.pc);
+        }
         m_builder.IntrinsicVoid(IL::IntrinsicId::SetMeshOutputs,
-                                {emitted, m_builder.ConstantU32(1)},
+                                {emitted, count},
                                 IL::NoPayload,
                                 instruction.pc);
         return {};
@@ -11141,7 +11158,7 @@ private:
         {
             if (m_module.stage == IL::Stage::Mesh)
             {
-                const auto published = PublishMeshTriangle(instruction);
+                const auto published = PublishMeshPrimitives(instruction);
                 if (!published)
                     return std::unexpected(published.error());
             }
@@ -11643,9 +11660,18 @@ Result<IL::Module> Lift(const DecodedShader& shader, Arch arch, std::string_view
     module.executionModes.workgroupSize = {32, 1, 1};
     if (options.mesh)
     {
+        // The declared sizes are constants in the module: the vertex array is
+        // sized by the staging capacity, and a triangle strip over n vertices
+        // closes at most n-2 primitives. What the program actually announces is
+        // derived from its exports at the end of the program.
         module.stage = IL::Stage::Mesh;
-        module.executionModes.meshVertices = options.meshVertices;
-        module.executionModes.meshPrimitives = options.meshPrimitives;
+        const std::uint32_t vertices =
+            options.meshVertices != 0 ? options.meshVertices : options.geometryOutputVertices;
+        const std::uint32_t primitives = options.meshPrimitives != 0
+                                             ? options.meshPrimitives
+                                             : (vertices > 2 ? vertices - 2 : 0);
+        module.executionModes.meshVertices = vertices;
+        module.executionModes.meshPrimitives = primitives;
     }
     // A geometry stage's topology is pipeline state, not an instruction, so it
     // arrives with the options.

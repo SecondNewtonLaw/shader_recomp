@@ -48,8 +48,11 @@ struct LiftOptions
     // vertex goes to the vertex array. An NGG program is not distinguishable
     // from a geometry one by its code alone, so this is explicit pipeline state.
     bool mesh = false;
-    std::uint32_t meshVertices = 3;
-    std::uint32_t meshPrimitives = 1;
+    // The largest vertex and primitive counts the workgroup may publish. SPIR-V
+    // states them as constants, so they are pipeline state; zero means "derive
+    // them from the staging capacity", which sizes the vertex array.
+    std::uint32_t meshVertices = 0;
+    std::uint32_t meshPrimitives = 0;
 };
 
 // Lifts a code object into COMMON_SHADER. Control flow and effects are

@@ -2060,6 +2060,75 @@ TEST_CASE("the half divide fixup and the double fused step", "[gfx][divide]")
 #endif
 }
 
+TEST_CASE("a mesh publishes what the program exported", "[gfx][mesh]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("meshngg2.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the four-vertex mesh fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.mesh = true;
+    options.geometryOutputRegisters = 2;
+    options.geometryOutputVertices = 4;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(module->stage == SR::IL::Stage::Mesh);
+    // The declared sizes are the staging capacity and the strip's maximum: four
+    // vertices close two triangles.
+    REQUIRE(module->executionModes.meshVertices == 4u);
+    REQUIRE(module->executionModes.meshPrimitives == 2u);
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // The counts come from the four staged exports, not from the pipeline.
+    REQUIRE(execution->meshVertexCount == 4u);
+    REQUIRE(execution->meshVertices.size() == 4u);
+    const std::array<std::array<float, 4>, 4> expected = {
+        std::array<float, 4>{-1.0f, -1.0f, 0.0f, 1.0f},
+        std::array<float, 4>{1.0f, -1.0f, 0.0f, 1.0f},
+        std::array<float, 4>{-1.0f, 1.0f, 0.0f, 1.0f},
+        std::array<float, 4>{1.0f, 1.0f, 0.0f, 1.0f}};
+    for (std::size_t vertex = 0; vertex < expected.size(); ++vertex)
+    {
+        INFO("vertex " << vertex);
+        REQUIRE(execution->meshVertices[vertex] == expected[vertex]);
+    }
+    REQUIRE(execution->meshPrimitiveCount == 2u);
+    REQUIRE(execution->meshPrimitives.size() == 2u);
+    REQUIRE(execution->meshPrimitives[0] == std::array<std::uint32_t, 3>{0u, 1u, 2u});
+    REQUIRE(execution->meshPrimitives[1] == std::array<std::uint32_t, 3>{1u, 2u, 3u});
+    REQUIRE(execution->buffer.at(0) == 0x600Du);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("NGG exports become a mesh", "[gfx][mesh]")
 {
 #if !defined(SR_CORPUS_ROOT)

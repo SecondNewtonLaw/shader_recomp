@@ -60,4 +60,26 @@ foreach ($name in @("meshprobe", "meshtriangle")) {
     }
 }
 
-Write-Host "PASS: the mesh pipeline ran the hand-written modules and the translated NGG fixture; the compute path refused them"
+# A program that exports four vertices publishes two triangles: the counts come
+# from the exports, not from the pipeline. The declared maximum is the staging
+# capacity (--gs-vertices 4), which is SPIR-V pipeline state.
+$four = Join-Path $root "tests/corpus/gfx1030/meshngg2.hsaco"
+$fourTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_meshngg2.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --mesh --gs-output-registers 2 --gs-vertices 4 --spirv $fourTranslated $four *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the four-vertex mesh fixture did not translate"
+    exit 1
+}
+$fourOutput = & $vkrun $fourTranslated 2 --mesh 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the four-vertex mesh module did not run: $fourOutput"
+    exit 1
+}
+$fourWords = @((($fourOutput -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($fourWords[0] -ne "24589") {
+    Write-Host "FAIL: the four-vertex mesh expected 24589 (0x600D), got '$($fourWords -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: the mesh pipeline ran the hand-written modules and the translated NGG fixtures"
+Write-Host "      (three exports -> one triangle, four exports -> two, marker 0x600D)"
