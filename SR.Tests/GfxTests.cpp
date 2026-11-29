@@ -2497,3 +2497,59 @@ TEST_CASE("gfx1030 buffer format layouts come from the measured table", "[gfx][d
     REQUIRE_FALSE(BufferFormatOf(4, 5).has_value());
     REQUIRE_FALSE(BufferFormatOf(0, 5).has_value());
 }
+
+TEST_CASE("gfx1030 DS compare-store and permute decode from measured words", "[gfx][decode][ds]")
+{
+    using namespace SR::Frontend::Gfx;
+
+    // llvm-mc gfx1030, one instruction at a time:
+    //   ds_cmpst_f32 v0, v5, v6              D8440000 00060500
+    //   ds_cmpst_rtn_f32 v4, v0, v2, v3      D8C40000 04030200
+    //   ds_cmpst_f64 v2, v[4:5], v[6:7]      D9440000 00060402
+    //   ds_permute_b32 v3, v2, v1            DAC80000 03000102
+    // The non-returning compare-store has no destination operand; the low byte
+    // of the second dword is the address, then the two data operands.
+    const std::array<std::uint32_t, 2> cmpst = {0xD8440000u, 0x00060500u};
+    const auto compare = Decode(cmpst, Arch::Gfx103, 0);
+    REQUIRE(compare.has_value());
+    REQUIRE(compare->op == Op::DsCmpstF32);
+    REQUIRE(compare->operandCount == 3u);
+    REQUIRE(compare->operands[0].kind == OperandKind::DsAddr);
+    REQUIRE(compare->operands[0].value == 0u);
+    REQUIRE(compare->operands[1].kind == OperandKind::DsData0);
+    REQUIRE(compare->operands[1].value == 5u);
+    REQUIRE(compare->operands[2].kind == OperandKind::DsData1);
+    REQUIRE(compare->operands[2].value == 6u);
+
+    const std::array<std::uint32_t, 2> rtn = {0xD8C40000u, 0x04030200u};
+    const auto returning = Decode(rtn, Arch::Gfx103, 0);
+    REQUIRE(returning.has_value());
+    REQUIRE(returning->op == Op::DsCmpstRtnF32);
+    REQUIRE(returning->operandCount == 4u);
+    REQUIRE(returning->operands[0].kind == OperandKind::DsDest);
+    REQUIRE(returning->operands[0].value == 4u);
+    REQUIRE(returning->operands[1].value == 0u); // address
+    REQUIRE(returning->operands[2].value == 2u); // compare value
+    REQUIRE(returning->operands[3].value == 3u); // value stored on equality
+
+    const std::array<std::uint32_t, 2> wide = {0xD9440000u, 0x00060402u};
+    const auto wideCompare = Decode(wide, Arch::Gfx103, 0);
+    REQUIRE(wideCompare.has_value());
+    REQUIRE(wideCompare->op == Op::DsCmpstF64);
+    REQUIRE(wideCompare->operandCount == 3u);
+    REQUIRE(wideCompare->operands[0].value == 2u); // address
+    REQUIRE(wideCompare->operands[1].value == 4u); // first data pair
+    REQUIRE(wideCompare->operands[2].value == 6u); // second data pair
+
+    const std::array<std::uint32_t, 2> permute = {0xDAC80000u, 0x03000102u};
+    const auto scatter = Decode(permute, Arch::Gfx103, 0);
+    REQUIRE(scatter.has_value());
+    REQUIRE(scatter->op == Op::DsPermuteB32);
+    REQUIRE(scatter->operandCount == 3u);
+    REQUIRE(scatter->operands[0].kind == OperandKind::DsDest);
+    REQUIRE(scatter->operands[0].value == 3u);
+    REQUIRE(scatter->operands[1].kind == OperandKind::DsAddr);
+    REQUIRE(scatter->operands[1].value == 2u);
+    REQUIRE(scatter->operands[2].kind == OperandKind::DsData0);
+    REQUIRE(scatter->operands[2].value == 1u);
+}

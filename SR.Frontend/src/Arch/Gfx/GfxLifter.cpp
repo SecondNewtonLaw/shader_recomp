@@ -5467,6 +5467,7 @@ private:
         Mskor,
         Exchange,
         CompareStore,
+        CompareStoreFloat,
         AddFloat,
         MinNum,
         MaxNum,
@@ -5490,7 +5491,7 @@ private:
             return std::unexpected(carry.error());
 
         IL::SpecialRegPayload payload;
-        payload.id = IL::SpecialRegId::SubgroupLocalInvocationId;
+        payload.id = IL::SpecialRegId::ThreadIdX;
         const IL::PayloadId payloadId = m_module.payloads.Add(payload);
         const IL::ValueId lane = m_builder.Emit(m_module.types.U32(),
                                                 IL::Op::Intrinsic,
@@ -5542,7 +5543,7 @@ private:
             return std::unexpected(data.error());
 
         IL::SpecialRegPayload payload;
-        payload.id = IL::SpecialRegId::SubgroupLocalInvocationId;
+        payload.id = IL::SpecialRegId::ThreadIdX;
         const IL::PayloadId payloadId = m_module.payloads.Add(payload);
         const IL::ValueId lane = m_builder.Emit(m_module.types.U32(),
                                                 IL::Op::Intrinsic,
@@ -5614,6 +5615,66 @@ private:
                                                            IL::IntrinsicId::WaveShuffle,
                                                            {*data, lane},
                                                            payloadId,
+                                                           instruction.pc,
+                                                           false);
+        return DsWriteDest(instruction, value);
+    }
+
+    // A workgroup barrier: the LDS writes before it are visible to every
+    // invocation of the workgroup after it.
+    [[nodiscard]] Result<void> LiftBarrier(const DecodedInstruction& instruction)
+    {
+        EmitBarrier(instruction);
+        return {};
+    }
+
+    void EmitBarrier(const DecodedInstruction& instruction)
+    {
+        IL::BarrierPayload payload;
+        payload.scope = IL::MemoryScope::Workgroup;
+        payload.order = IL::MemoryOrder::Release;
+        const IL::PayloadId payloadId = m_module.payloads.Add(payload);
+        m_builder.IntrinsicVoid(IL::IntrinsicId::Barrier, {}, payloadId, instruction.pc);
+    }
+
+    // ds_permute_b32: the forward permute. Each lane writes its value to the LDS
+    // word named by its byte address, and the result is the word at the lane's
+    // own index - the scatter counterpart of ds_bpermute, which gathers another
+    // lane's register value. The hardware performs the scatter wave-wide, so a
+    // workgroup barrier separates the store from the load.
+    [[nodiscard]] Result<void> LiftDsPermute(const DecodedInstruction& instruction)
+    {
+        const auto data = DsData(instruction, OperandKind::DsData0, false);
+        if (!data)
+            return std::unexpected(data.error());
+
+        const auto bytes = DsByteAddress(instruction, instruction.dsOffset0);
+        if (!bytes)
+            return std::unexpected(bytes.error());
+        const auto writeIndex = DsIndexFromBytes(instruction, *bytes);
+        if (!writeIndex)
+            return std::unexpected(writeIndex.error());
+
+        IL::SpecialRegPayload payload;
+        payload.id = IL::SpecialRegId::ThreadIdX;
+        const IL::PayloadId payloadId = m_module.payloads.Add(payload);
+        const IL::ValueId lane = m_builder.Emit(m_module.types.U32(),
+                                                IL::Op::Intrinsic,
+                                                static_cast<std::uint16_t>(IL::IntrinsicId::SpecialReg),
+                                                {},
+                                                {},
+                                                payloadId,
+                                                instruction.pc,
+                                                static_cast<std::uint16_t>(instruction.op),
+                                                false);
+
+        m_builder.IntrinsicVoid(IL::IntrinsicId::LocalStore, {*writeIndex, *data}, IL::NoPayload,
+                                instruction.pc);
+        EmitBarrier(instruction);
+        const IL::ValueId value = m_builder.IntrinsicValue(m_module.types.U32(),
+                                                           IL::IntrinsicId::LocalLoad,
+                                                           {lane},
+                                                           IL::NoPayload,
                                                            instruction.pc,
                                                            false);
         return DsWriteDest(instruction, value);
@@ -5696,7 +5757,8 @@ private:
         if (!data0)
             return std::unexpected(data0.error());
 
-        const bool needsSecond = kind == DsAtomicKind::Mskor || kind == DsAtomicKind::CompareStore;
+        const bool needsSecond = kind == DsAtomicKind::Mskor || kind == DsAtomicKind::CompareStore ||
+                                 kind == DsAtomicKind::CompareStoreFloat;
         IL::ValueId data1 = IL::InvalidValue;
         if (needsSecond)
         {
@@ -5789,6 +5851,18 @@ private:
         case DsAtomicKind::CompareStore:
         {
             const IL::ValueId equal = m_builder.CompareValue(IL::CompareOp::UEq, old, *data0, false);
+            result = m_builder.SelectValue(uintType, equal, data1, old, false);
+            break;
+        }
+        case DsAtomicKind::CompareStoreFloat:
+        {
+            // ds_cmpst_f32 / ds_cmpst_f64 compare the memory word with the
+            // first data operand as floats, so a NaN never matches and -0.0
+            // does match +0.0, which a bit pattern comparison would get wrong.
+            const IL::ValueId oldFloat = Bitcast(floatType, old);
+            const IL::ValueId valueFloat = Bitcast(floatType, *data0);
+            const IL::ValueId equal =
+                m_builder.CompareValue(IL::CompareOp::FOrdEq, oldFloat, valueFloat, false);
             result = m_builder.SelectValue(uintType, equal, data1, old, false);
             break;
         }
@@ -6027,6 +6101,8 @@ private:
 
         case Op::DsBpermuteB32:
             return LiftDsBPermute(instruction);
+        case Op::DsPermuteB32:
+            return LiftDsPermute(instruction);
         case Op::DsSwizzleB32:
             return LiftDsSwizzle(instruction);
         case Op::DsLoadAddtidB32:
@@ -6096,6 +6172,14 @@ private:
             return LiftDsAtomic(instruction, DsAtomicKind::CompareStore, false, false);
         case Op::DsCmpstoreRtnB32:
             return LiftDsAtomic(instruction, DsAtomicKind::CompareStore, false, true);
+        case Op::DsCmpstF32:
+            return LiftDsAtomic(instruction, DsAtomicKind::CompareStoreFloat, false, false);
+        case Op::DsCmpstRtnF32:
+            return LiftDsAtomic(instruction, DsAtomicKind::CompareStoreFloat, false, true);
+        case Op::DsCmpstF64:
+            return LiftDsAtomic(instruction, DsAtomicKind::CompareStoreFloat, true, false);
+        case Op::DsCmpstRtnF64:
+            return LiftDsAtomic(instruction, DsAtomicKind::CompareStoreFloat, true, true);
         case Op::DsAddF32:
             return LiftDsAtomic(instruction, DsAtomicKind::AddFloat, false, false);
         case Op::DsAddRtnF32:
@@ -10467,7 +10551,7 @@ private:
             return {};
         }
         case Op::S_Barrier:
-            return std::unexpected(LiftError("SR-GFX-LIFT-020", "s_barrier is not implemented yet", instruction.pc));
+            return LiftBarrier(instruction);
         case Op::S_Nop:
         case Op::S_Clause:
         case Op::S_DelayAlu:
@@ -10927,7 +11011,14 @@ Result<IL::Module> Lift(const DecodedShader& shader, Arch arch, std::string_view
     module.stage = shader.stage == IL::Stage::Unknown ? IL::Stage::Compute : shader.stage;
     module.entryPoint = std::string(entryPoint);
     module.architecture = std::string(GetArchInfo(arch).name);
-    module.executionModes.workgroupSize = {64, 1, 1};
+    // The IL models a workgroup as one wave: LDS is addressed workgroup-wide,
+    // the local invocation index is the lane id, and the cross-lane rules
+    // (mbcnt, bpermute, swizzle, permute) index with it. A workgroup wider than
+    // one wave would need a per-wave LDS base and a wave-relative subgroup id,
+    // so the default stays at 32 - at most one wave for every AMD wave mode.
+    // A real dispatch supplies its own workgroup size; the container metadata
+    // for it is not read yet.
+    module.executionModes.workgroupSize = {32, 1, 1};
     // A geometry stage's topology is pipeline state, not an instruction, so it
     // arrives with the options.
     module.executionModes.inputTopology = options.geometryInputTopology;

@@ -1218,6 +1218,221 @@ TEST_CASE("swizzle permutes lanes with its immediate", "[gfx][wave]")
 #endif
 }
 
+TEST_CASE("a float compare-store compares as floats", "[gfx][lds]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("dscmpstf.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the float compare-store fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // The matching compare returned 1.0 and replaced the word with 2.0; the
+    // second compare did not match, so 2.0 survived.
+    REQUIRE(execution->buffer.at(0) == 0x3F800000u);
+    REQUIRE(execution->buffer.at(1) == 0x40000000u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
+TEST_CASE("a double compare-store compares as floats", "[gfx][lds]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("dscmpstf64.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the double compare-store fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // The returned pair is the old 1.0 and the memory holds 2.0, both as
+    // doubles: low word 0, high word carrying the float pattern.
+    REQUIRE(execution->buffer.at(0) == 0u);
+    REQUIRE(execution->buffer.at(1) == 0x3FF00000u);
+    REQUIRE(execution->buffer.at(2) == 0u);
+    REQUIRE(execution->buffer.at(3) == 0x40000000u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
+TEST_CASE("permute scatters to its address and gathers its own lane", "[gfx][lds]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("dspermute.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the permute fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+    // One wave per workgroup is the model the LDS addressing assumes.
+    REQUIRE(module->executionModes.workgroupSize[0] == 32u);
+
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.threadId = {5, 0, 0};
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // Lane 5 sent 105 to slot (5 + 1) & 31 = 6, and gathered slot 5, which
+    // nothing wrote: the scatter and the gather are different addresses, so the
+    // one-invocation model must not fabricate a cross-lane result.
+    REQUIRE(execution->local.at(6) == 105u);
+    REQUIRE(execution->local.find(5) == execution->local.end());
+    // The result is written at this invocation's own dword, 5.
+    REQUIRE(execution->buffer.at(5) == 0u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+
+    // The scatter is a real local store, and the barrier that makes it visible
+    // is in the module.
+    bool localStore = false;
+    bool barrier = false;
+    for (std::size_t index = 5; index < emission->words.size();)
+    {
+        const std::uint32_t word = emission->words[index];
+        if ((word & 0xFFFFu) == 224) // OpControlBarrier
+            barrier = true;
+        if ((word & 0xFFFFu) == 62) // OpStore into the workgroup array
+            localStore = true;
+        index += word >> 16;
+    }
+    REQUIRE(barrier);
+    REQUIRE(localStore);
+#endif
+}
+
+TEST_CASE("a barrier orders the LDS writes before the reads", "[gfx][lds]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("dsbarrier.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the barrier fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.threadId = {3, 0, 0};
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // Lane 3 wrote slot 3 and then read slot 2, which nothing wrote.
+    REQUIRE(execution->local.at(3) == 103u);
+    REQUIRE(execution->local.find(2) == execution->local.end());
+    REQUIRE(execution->buffer.at(3) == 0u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("interpolation outside a fragment shader is refused", "[gfx][graphics][stage]")
 {
 #if !defined(SR_CORPUS_ROOT)

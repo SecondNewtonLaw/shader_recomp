@@ -305,6 +305,18 @@ Known Intel `SEND` families (sampler, dataport, URB, gateway, LSC, barrier) get
 dedicated payload kinds and handlers. Unknown messages are `SendDesc{Unknown}`
 and the emitter rejects them with the message descriptor.
 
+**A workgroup is one wave in this model.** Shared memory is addressed
+workgroup-wide, a cross-lane rule (`mbcnt`, `bpermute`, `swizzle`, `permute`)
+indexes with the local invocation index, and the single-invocation interpreter
+is its own whole workgroup. A workgroup wider than one wave would need a
+per-wave shared-memory base and a wave-relative subgroup id, which is why the
+compute fixtures default to 32 invocations - at most one wave under either AMD
+wave mode - and why a dispatch's real workgroup size must come from the
+dispatch state rather than from a constant. `Barrier` lowers to
+`OpControlBarrier` with the Workgroup execution and memory scopes and
+AcquireRelease | WorkgroupMemory semantics; the interpreter treats it as a
+no-op because one invocation is its own workgroup.
+
 `Sleep`, `Yield`, debug markers, lifetime markers and file/line intrinsics are
 scheduling or debug hints. Their handlers emit nothing.
 

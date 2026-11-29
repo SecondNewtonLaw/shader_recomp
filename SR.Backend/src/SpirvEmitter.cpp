@@ -75,6 +75,7 @@ enum SpvOp : std::uint16_t
     OpAtomicOr = 241,
     OpAtomicXor = 242,
     OpGroupNonUniformShuffle = 345,
+    OpControlBarrier = 224,
     OpEmitVertex = 218,
     OpEndPrimitive = 219,
     OpLoad = 61,
@@ -1062,6 +1063,18 @@ private:
                 return std::unexpected(scope.error());
         }
 
+        // A workgroup barrier takes the Workgroup execution and memory scopes
+        // and the AcquireRelease | WorkgroupMemory semantics, all as constants.
+        if (UsesIntrinsic(m_module, IL::IntrinsicId::Barrier))
+        {
+            const auto scope = U32Constant(2);
+            const auto semantics = U32Constant(0x108);
+            if (!scope)
+                return std::unexpected(scope.error());
+            if (!semantics)
+                return std::unexpected(semantics.error());
+        }
+
         if (m_module.stage == IL::Stage::Geometry && m_module.executionModes.outputRegisters != 0 &&
             m_module.executionModes.outputVertices != 0)
         {
@@ -1416,17 +1429,25 @@ private:
             Op(OpCapability, {22}); // Int16
         if (UsesFloat64(m_module))
             Op(OpCapability, {10}); // Float64
-        if (UsesIntrinsic(m_module, IL::IntrinsicId::WaveBallot) ||
-            UsesIntrinsic(m_module, IL::IntrinsicId::WaveBroadcastFirst))
+        // Declaring the subgroup id or size builtin needs GroupNonUniform as
+        // well, and a capability may only be declared once.
+        bool needsSubgroupBuiltin = false;
+        for (const SpecialVariable& entry : m_special)
         {
+            if (entry.builtin == IL::Builtin::SubgroupInvocationId ||
+                entry.builtin == IL::Builtin::SubgroupSize)
+                needsSubgroupBuiltin = true;
+        }
+
+        const bool ballot = UsesIntrinsic(m_module, IL::IntrinsicId::WaveBallot) ||
+                            UsesIntrinsic(m_module, IL::IntrinsicId::WaveBroadcastFirst);
+        const bool shuffle = UsesIntrinsic(m_module, IL::IntrinsicId::WaveShuffle);
+        if (ballot || shuffle || needsSubgroupBuiltin)
             Op(OpCapability, {61}); // GroupNonUniform
+        if (ballot)
             Op(OpCapability, {64}); // GroupNonUniformBallot (BroadcastFirst needs it too)
-        }
-        if (UsesIntrinsic(m_module, IL::IntrinsicId::WaveShuffle))
-        {
-            Op(OpCapability, {61}); // GroupNonUniform
+        if (shuffle)
             Op(OpCapability, {65}); // GroupNonUniformShuffle
-        }
         if (m_module.stage == IL::Stage::Geometry)
             Op(OpCapability, {2}); // Geometry
         if (UsesIntrinsic(m_module, IL::IntrinsicId::ImageQuerySize) ||
@@ -3461,6 +3482,19 @@ private:
             m_valueIds[resultValue] = resultId;
             if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
                 Op(OpStore, {m_spillVars[resultValue], resultId});
+            return {};
+        }
+
+        if (instruction.op == IL::Op::Intrinsic &&
+            instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::Barrier))
+        {
+            const auto scope = U32Constant(2);
+            const auto semantics = U32Constant(0x108);
+            if (!scope)
+                return std::unexpected(scope.error());
+            if (!semantics)
+                return std::unexpected(semantics.error());
+            Op(OpControlBarrier, {*scope, *scope, *semantics});
             return {};
         }
 

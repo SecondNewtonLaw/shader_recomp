@@ -668,6 +668,12 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                     break;
                 }
 
+                if (id == IntrinsicId::Barrier)
+                {
+                    // The model runs one invocation, which is its own whole
+                    // workgroup, so a workgroup barrier changes nothing.
+                    break;
+                }
                 if (id == IntrinsicId::SpecialReg)
                 {
                     const auto* payload = instruction.payload != NoPayload
