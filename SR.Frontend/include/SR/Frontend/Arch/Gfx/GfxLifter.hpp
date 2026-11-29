@@ -43,6 +43,11 @@ struct LiftOptions
     // unknown). The descriptor format is not decoded yet, so the pipeline
     // state has to state it; an atomic without one is refused.
     std::uint8_t imageFormat = 0;
+    // The layout a typed buffer access reads or writes, as the unified
+    // (number << 4 | data) code the measured table uses. The buffer's V#
+    // descriptor names it and is runtime data, so the pipeline states it; zero
+    // means unstated and such an access is refused rather than guessed.
+    std::uint32_t bufferFormat = 0;
     // Publish the emitted vertices as a mesh instead of a geometry stream: the
     // module becomes a MeshEXT module and the staged position of each emitted
     // vertex goes to the vertex array. An NGG program is not distinguishable

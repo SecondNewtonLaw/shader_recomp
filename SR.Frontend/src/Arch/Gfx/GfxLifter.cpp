@@ -4429,6 +4429,105 @@ private:
         return {};
     }
 
+    // The component count a typed buffer form reads or writes, or zero when the
+    // opcode is not one.
+    [[nodiscard]] static std::uint32_t TypedBufferComponents(Op op)
+    {
+        switch (op)
+        {
+        case Op::BufferLoadFormatX:
+        case Op::BufferStoreFormatX:
+            return 1;
+        case Op::BufferLoadFormatXy:
+        case Op::BufferStoreFormatXy:
+            return 2;
+        case Op::BufferLoadFormatXyz:
+        case Op::BufferStoreFormatXyz:
+            return 3;
+        case Op::BufferLoadFormatXyzw:
+        case Op::BufferStoreFormatXyzw:
+            return 4;
+        default:
+            return 0;
+        }
+    }
+
+    // A typed buffer access: the layout is descriptor data, so it comes from the
+    // pipeline (--buffer-format) and an unstated format is refused instead of
+    // guessed. The conversion is the same table the MTBUF forms use.
+    [[nodiscard]] Result<void> LiftTypedBuffer(const DecodedInstruction& instruction,
+                                               std::uint32_t components,
+                                               IL::ValueId address)
+    {
+        if (m_options.bufferFormat == 0)
+            return std::unexpected(LiftError(
+                "SR-GFX-LIFT-094",
+                "a typed buffer access takes its layout from the V# descriptor, which is runtime "
+                "data; state it with --buffer-format",
+                instruction.pc));
+        const std::uint32_t data = m_options.bufferFormat & 0xFu;
+        const std::uint32_t number = m_options.bufferFormat >> 4u;
+        const auto format = BufferFormatOf(data, number);
+        if (!format)
+            return std::unexpected(LiftError("SR-GFX-LIFT-094",
+                                             "typed buffer format " + std::to_string(m_options.bufferFormat) +
+                                                 " (data " + std::to_string(data) + ", number " +
+                                                 std::to_string(number) + ") names no layout in this backend",
+                                             instruction.pc));
+        if (format->components < components)
+            return std::unexpected(LiftError("SR-GFX-LIFT-094",
+                                             "typed buffer format " + std::to_string(m_options.bufferFormat) +
+                                                 " has fewer components than the access reads",
+                                             instruction.pc));
+
+        const bool store = instruction.op == Op::BufferStoreFormatX ||
+                           instruction.op == Op::BufferStoreFormatXy ||
+                           instruction.op == Op::BufferStoreFormatXyz ||
+                           instruction.op == Op::BufferStoreFormatXyzw;
+        if (store)
+            return StoreTypedBuffer(instruction, *format, address, instruction.operands[0], components);
+
+        const Operand& data0 = instruction.operands[0];
+        for (std::uint32_t component = 0; component < components; ++component)
+        {
+            const std::uint32_t bitOffset = format->bitOffsets[component];
+            const std::uint32_t width = format->bits[component];
+            const std::uint32_t dwordIndex = bitOffset / 32u;
+            const std::uint32_t shift = bitOffset % 32u;
+
+            IL::ValueId element = address;
+            if (dwordIndex != 0)
+            {
+                element = Bin(instruction, IL::BinaryOp::IAdd, address,
+                              m_builder.ConstantU64(4ull * dwordIndex), m_module.types.U64());
+            }
+
+            Operand slot = data0;
+            slot.value += component;
+
+            const IL::ValueId raw = m_builder.IntrinsicValue(m_module.types.U32(),
+                                                             IL::IntrinsicId::DeviceLoad,
+                                                             {element},
+                                                             IL::NoPayload,
+                                                             instruction.pc,
+                                                             false);
+            IL::ValueId shifted = raw;
+            if (shift != 0)
+                shifted = Bin(instruction, IL::BinaryOp::LShr, raw, m_builder.ConstantU32(shift));
+            IL::ValueId bits = shifted;
+            if (width < 32u)
+                bits = Bin(instruction, IL::BinaryOp::And, shifted,
+                           m_builder.ConstantU32((1u << width) - 1u));
+
+            const auto converted = ConvertBufferComponent(instruction, *format, bits, width);
+            if (!converted)
+                return std::unexpected(converted.error());
+            if (const auto written = WriteDest(slot, *converted, instruction.pc); !written)
+                return written;
+        }
+        return {};
+    }
+
     struct BufferAtomicShape
     {
         IL::DeviceAtomicKind kind;
@@ -4651,6 +4750,17 @@ private:
             shape.dwords = 4;
             shape.store = true;
             break;
+        case Op::BufferLoadFormatX:
+        case Op::BufferLoadFormatXy:
+        case Op::BufferLoadFormatXyz:
+        case Op::BufferLoadFormatXyzw:
+        case Op::BufferStoreFormatX:
+        case Op::BufferStoreFormatXy:
+        case Op::BufferStoreFormatXyz:
+        case Op::BufferStoreFormatXyzw:
+            // A typed access has no fixed width: its layout comes from the
+            // descriptor and is resolved once the address is available.
+            break;
         default:
             // The atomics have no load/store shape: they are emitted from the
             // address below once the descriptor is decoded.
@@ -4760,6 +4870,9 @@ private:
                                  static_cast<std::uint16_t>(instruction.op),
                                  false);
         }
+
+        if (const std::uint32_t components = TypedBufferComponents(instruction.op); components != 0)
+            return LiftTypedBuffer(instruction, components, sum);
 
         if (const auto atomic = BufferAtomicShapeOf(instruction.op); atomic)
             return EmitBufferAtomic(instruction, *atomic, sum);

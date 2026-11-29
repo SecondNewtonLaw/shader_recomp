@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1`: 120 of 123 fixtures translated and driver-accepted, three refused by design; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 895 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 895 of 1038 (of 1153), gfx1200 1498 of 1729 decoded (the
+   count beside it: gfx10 lifts 903 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 903 of 1038 (of 1153), gfx1200 1514 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). Two instructions have no SPIR-V equivalent and are
@@ -250,7 +250,13 @@ Each phase ends with something executable, not with a table entry.
    `SPV_EXT_shader_atomic_float_min_max` with a physical pointer to float, and the
    harness enables that extension's `shaderBufferFloat32AtomicMinMax` feature. A
    device without the feature would need a compare-exchange loop instead; the
-   atomic itself is the better mapping where it exists.. The numbers say the lifter covers 86% of what the
+   atomic itself is the better mapping where it exists. The typed MUBUF forms
+   (`buffer_load_format_x/xy/xyz/xyzw` and their stores) lift through the same
+   measured format table: their layout is V# descriptor data, which is runtime
+   state, so the pipeline states it with `--buffer-format <number << 4 | data>`
+   and an unstated layout is refused rather than guessed.
+   `gfx1030/typedmubuf` reads 8_8_8_8_UNORM (code 56) and needs 128/255, 1.0, 0.0
+   and 64/255 from the fixture word.. The numbers say the lifter covers 86% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
    when its body does more than report the instruction unlifted: the test is
    whether the first statement is an error return, so a body that lifts and

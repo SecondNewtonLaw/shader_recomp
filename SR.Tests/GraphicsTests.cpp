@@ -1218,6 +1218,70 @@ TEST_CASE("swizzle permutes lanes with its immediate", "[gfx][wave]")
 #endif
 }
 
+TEST_CASE("a typed MUBUF load converts through the stated format", "[gfx][buffers]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("typedmubuf.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the typed MUBUF fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(5, 0u);
+    options.userDataFromPush = true;
+    // 8_8_8_8_UNORM is (number 3 << 4 | data 8).
+    options.bufferFormat = 56;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // The descriptor's format is runtime data, so without the statement the same
+    // program must refuse rather than guess a layout.
+    SR::Frontend::Gfx::LiftOptions unstated = options;
+    unstated.bufferFormat = 0;
+    const auto refused = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", unstated);
+    REQUIRE_FALSE(refused.has_value());
+    REQUIRE(refused.error().code == "SR-GFX-LIFT-094");
+
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.deviceMemory[0] = 0x4000FF80u; // bytes 0x80, 0xFF, 0x00, 0x40
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // 128/255, 1.0, 0.0 and 64/255 as floats.
+    const std::array<std::uint32_t, 4> expected = {0x3F008081u, 0x3F800000u, 0x00000000u, 0x3E808081u};
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        INFO("dword " << i);
+        REQUIRE(execution->buffer.at(static_cast<std::uint32_t>(i)) == expected[i]);
+    }
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a typed buffer store converts and packs its fields", "[gfx][mtbuf]")
 {
 #if !defined(SR_CORPUS_ROOT)
@@ -2019,13 +2083,17 @@ TEST_CASE("a decoded but unmodelled buffer access is refused by name", "[gfx][bu
 
     SR::Frontend::Gfx::LiftOptions options;
     options.testAbi = true;
+    // The descriptor is supplied; what is missing is the layout it names, so the
+    // diagnostic must ask for that rather than report an unknown access.
+    options.userData.assign(5, 0u);
+    options.userDataFromPush = true;
     const auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
     REQUIRE_FALSE(module.has_value());
-    REQUIRE(module.error().code == "SR-GFX-LIFT-081");
+    REQUIRE(module.error().code == "SR-GFX-LIFT-094");
     // The diagnostic names the operation and carries its pc, so a new decode
     // can never be silently lifted as the wrong access shape.
     INFO(SR::ToString(module.error()));
-    REQUIRE(module.error().message.find("buffer_load_format_x") != std::string::npos);
+    REQUIRE(module.error().message.find("--buffer-format") != std::string::npos);
 #endif
 }
 
