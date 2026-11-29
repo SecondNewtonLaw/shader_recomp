@@ -1,0 +1,30 @@
+; Buffer atomics on one dword. The operand live in VDATA (which receives the old
+; value): add 5 to 10, swap in 0x1234, then a matching compare-exchange, whose
+; comparator is VDATA and whose new value is the next register.
+.text
+.globl mubufatomicops
+mubufatomicops:
+  v_mov_b32 v0, 0
+  v_mov_b32 v1, 10
+  buffer_store_dword v1, v0, s[0:3], 0 offen
+  ; add 5: old 10, memory 15
+  v_mov_b32 v3, 5
+  buffer_atomic_add v3, v0, s[0:3], 0 offen
+  ; swap 0x1234 in: old 15, memory 0x1234
+  v_mov_b32 v5, 0x1234
+  buffer_atomic_swap v5, v0, s[0:3], 0 offen
+  ; cmpswap: comparator 0x1234, new value 0x7777
+  v_mov_b32 v6, 0x1234
+  v_mov_b32 v7, 0x7777
+  buffer_atomic_cmpswap v[6:7], v0, s[0:3], 0 offen
+  v_mov_b32 v8, 0
+  buffer_load_dword v9, v8, s[0:3], 0 offen
+  v_mov_b32 v10, 0
+  global_store_dword v10, v3, s[0:1]
+  v_mov_b32 v10, 4
+  global_store_dword v10, v5, s[0:1]
+  v_mov_b32 v10, 8
+  global_store_dword v10, v6, s[0:1]
+  v_mov_b32 v10, 12
+  global_store_dword v10, v9, s[0:1]
+  s_endpgm

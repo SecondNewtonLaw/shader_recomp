@@ -80,6 +80,8 @@ constexpr std::array<IntrinsicSpec, static_cast<std::size_t>(IntrinsicId::Count)
     Make(IntrinsicId::UserData, "user-data", 0, 0, 1, 1, Effect::None),
     Make(IntrinsicId::DeviceLoad, "device.load", 1, 1, 1, 1, Effect::ReadMemory),
     Make(IntrinsicId::DeviceStore, "device.store", 2, 2, 0, 0, Effect::WriteMemory),
+    Make(IntrinsicId::DeviceAtomic, "device.atomic", 1, 3, 0, 1,
+         Effect::ReadMemory | Effect::WriteMemory | Effect::Atomic),
     // The optional third operand is the level for a mip load or an explicit
     // level sample.
     Make(IntrinsicId::ImageLoad, "image.load", 2, 3, 1, 1, Effect::ReadMemory),

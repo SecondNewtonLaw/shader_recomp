@@ -436,6 +436,14 @@ public:
                 return std::unexpected(u32.error());
             m_devicePtrU32 = NewId();
             Op(OpTypePointer, {m_devicePtrU32, 5349 /* PhysicalStorageBuffer */, *u32});
+            if (m_module.types.FindInt(64, false) != IL::InvalidType)
+            {
+                const auto u64 = EmitType(m_module.types.FindInt(64, false));
+                if (!u64)
+                    return std::unexpected(u64.error());
+                m_devicePtrU64 = NewId();
+                Op(OpTypePointer, {m_devicePtrU64, 5349 /* PhysicalStorageBuffer */, *u64});
+            }
         }
 
         if (UsesIntrinsic(m_module, IL::IntrinsicId::WaveBallot))
@@ -1162,6 +1170,17 @@ private:
                 return std::unexpected(scope.error());
         }
 
+        if (UsesIntrinsic(m_module, IL::IntrinsicId::DeviceAtomic))
+        {
+            const auto scope = U32Constant(1);   // Device
+            const auto semantics = U32Constant(0); // Relaxed, the only order a
+                                                  // physical-pointer atomic may use
+            if (!scope)
+                return std::unexpected(scope.error());
+            if (!semantics)
+                return std::unexpected(semantics.error());
+        }
+
         if (UsesIntrinsic(m_module, IL::IntrinsicId::Barrier))
         {
             const auto scope = U32Constant(2);
@@ -1563,7 +1582,8 @@ private:
             Op(OpCapability, {50}); // ImageQuery
         }
         if (UsesIntrinsic(m_module, IL::IntrinsicId::DeviceLoad) ||
-            UsesIntrinsic(m_module, IL::IntrinsicId::DeviceStore))
+            UsesIntrinsic(m_module, IL::IntrinsicId::DeviceStore) ||
+            UsesIntrinsic(m_module, IL::IntrinsicId::DeviceAtomic))
         {
             Op(OpCapability, {5347}); // PhysicalStorageBufferAddresses
             m_useDeviceMemory = true;
@@ -3580,6 +3600,137 @@ private:
         }
 
         if (instruction.op == IL::Op::Intrinsic &&
+            instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::DeviceAtomic))
+        {
+            if (!m_useDeviceMemory)
+                return std::unexpected(
+                    EmitError("SR-SPV-120", "a device atomic needs the address capability", instruction.sourcePc));
+            const auto* payload = instruction.payload != IL::NoPayload
+                                      ? std::get_if<IL::DeviceAtomicDesc>(&m_module.payloads.Get(instruction.payload))
+                                      : nullptr;
+            if (payload == nullptr)
+                return std::unexpected(
+                    EmitError("SR-SPV-120", "device atomic without a descriptor", instruction.sourcePc));
+
+            const auto address = ValueId(function, instruction.operands[0]);
+            if (!address)
+                return std::unexpected(EmitError("SR-SPV-121", "invalid atomic address", instruction.sourcePc));
+            const bool wide = payload->bits == 64;
+            const std::uint32_t pointerType = wide ? m_devicePtrU64 : m_devicePtrU32;
+            if (pointerType == 0)
+                return std::unexpected(
+                    EmitError("SR-SPV-121", "no device pointer type for the atomic width", instruction.sourcePc));
+
+            std::uint16_t opcode = 0;
+            switch (payload->kind)
+            {
+            case IL::DeviceAtomicKind::Add:
+                opcode = 234; // OpAtomicIAdd
+                break;
+            case IL::DeviceAtomicKind::Sub:
+                opcode = 235; // OpAtomicISub
+                break;
+            case IL::DeviceAtomicKind::MinI:
+                opcode = 236; // OpAtomicSMin
+                break;
+            case IL::DeviceAtomicKind::MinU:
+                opcode = 237; // OpAtomicUMin
+                break;
+            case IL::DeviceAtomicKind::MaxI:
+                opcode = 238; // OpAtomicSMax
+                break;
+            case IL::DeviceAtomicKind::MaxU:
+                opcode = 239; // OpAtomicUMax
+                break;
+            case IL::DeviceAtomicKind::And:
+                opcode = 240; // OpAtomicAnd
+                break;
+            case IL::DeviceAtomicKind::Or:
+                opcode = 241; // OpAtomicOr
+                break;
+            case IL::DeviceAtomicKind::Xor:
+                opcode = 242; // OpAtomicXor
+                break;
+            case IL::DeviceAtomicKind::Exchange:
+                opcode = 229; // OpAtomicExchange
+                break;
+            case IL::DeviceAtomicKind::CompareExchange:
+                opcode = 230; // OpAtomicCompareExchange
+                break;
+            case IL::DeviceAtomicKind::Increment:
+                opcode = 232; // OpAtomicIIncrement
+                break;
+            case IL::DeviceAtomicKind::Decrement:
+                opcode = 233; // OpAtomicIDecrement
+                break;
+            }
+            if (opcode == 0)
+                return std::unexpected(
+                    EmitError("SR-SPV-121", "unmodelled device atomic operation", instruction.sourcePc));
+
+            const auto resultType = EmitType(m_module.types.FindInt(payload->bits, false));
+            if (!resultType)
+                return std::unexpected(resultType.error());
+            const auto scope = U32Constant(1);   // Device
+            const auto semantics = U32Constant(0); // Relaxed
+            if (!scope)
+                return std::unexpected(scope.error());
+            if (!semantics)
+                return std::unexpected(semantics.error());
+
+            const std::uint32_t pointer = NewId();
+            Op(OpConvertUToPtr, {pointerType, pointer, *address});
+
+            const bool hasResult = !instruction.results.empty();
+            IL::ValueId resultValue = IL::InvalidValue;
+            std::uint32_t resultId = 0;
+            if (hasResult)
+            {
+                resultValue = instruction.results[0];
+                resultId = (resultValue < m_valueIds.size() && m_valueIds[resultValue] != 0)
+                               ? m_valueIds[resultValue]
+                               : NewId();
+            }
+            else
+            {
+                resultId = NewId();
+            }
+
+            // OpAtomic* operands are (type, result, pointer, scope, semantics,
+            // ...), and a compare-exchange carries a second semantics operand
+            // for the case where the comparison fails.
+            std::vector<std::uint32_t> operands = {*resultType, resultId, pointer, *scope, *semantics};
+            if (payload->kind == IL::DeviceAtomicKind::CompareExchange)
+                operands.push_back(*semantics);
+            const bool takesValue = payload->kind != IL::DeviceAtomicKind::Increment &&
+                                    payload->kind != IL::DeviceAtomicKind::Decrement;
+            if (takesValue)
+            {
+                const auto value = ValueId(function, instruction.operands[1]);
+                if (!value)
+                    return std::unexpected(
+                        EmitError("SR-SPV-122", "invalid atomic value", instruction.sourcePc));
+                operands.push_back(*value);
+                if (payload->hasComparator)
+                {
+                    const auto comparator = ValueId(function, instruction.operands[2]);
+                    if (!comparator)
+                        return std::unexpected(
+                            EmitError("SR-SPV-122", "invalid atomic comparator", instruction.sourcePc));
+                    operands.push_back(*comparator);
+                }
+            }
+            Op(opcode, operands);
+            if (hasResult)
+            {
+                m_valueIds[resultValue] = resultId;
+                if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
+                    Op(OpStore, {m_spillVars[resultValue], resultId});
+            }
+            return {};
+        }
+
+        if (instruction.op == IL::Op::Intrinsic &&
             instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::LocalStore))
         {
             const auto offset = ValueId(function, instruction.operands[0]);
@@ -4340,6 +4491,7 @@ private:
     std::uint32_t m_waveScope = 0;
     bool m_useDeviceMemory = false;
     std::uint32_t m_devicePtrU32 = 0;
+    std::uint32_t m_devicePtrU64 = 0;
     bool m_usePushConstants = false;
     std::uint32_t m_pushVar = 0;
     std::uint32_t m_pushArray = 0;

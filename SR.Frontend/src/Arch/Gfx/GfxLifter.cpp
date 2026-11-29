@@ -4,6 +4,7 @@
 #include <array>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -4148,6 +4149,155 @@ private:
         return {};
     }
 
+    struct BufferAtomicShape
+    {
+        IL::DeviceAtomicKind kind;
+        std::uint8_t bits;
+    };
+
+    // The integer atomics map onto one IL operation each. The float ones are
+    // absent on purpose: they need SPV_EXT_shader_atomic_float, so they fall to
+    // the buffer shape default and are refused by name.
+    [[nodiscard]] static std::optional<BufferAtomicShape> BufferAtomicShapeOf(Op op)
+    {
+        switch (op)
+        {
+        case Op::BufferAtomicSwapB32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Exchange, 32};
+        case Op::BufferAtomicSwapB64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Exchange, 64};
+        case Op::BufferAtomicCmpswapB32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::CompareExchange, 32};
+        case Op::BufferAtomicCmpswapB64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::CompareExchange, 64};
+        case Op::BufferAtomicAddU32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Add, 32};
+        case Op::BufferAtomicAddU64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Add, 64};
+        case Op::BufferAtomicSubU32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Sub, 32};
+        case Op::BufferAtomicSubU64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Sub, 64};
+        case Op::BufferAtomicMinI32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MinI, 32};
+        case Op::BufferAtomicMinI64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MinI, 64};
+        case Op::BufferAtomicMinU32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MinU, 32};
+        case Op::BufferAtomicMinU64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MinU, 64};
+        case Op::BufferAtomicMaxI32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MaxI, 32};
+        case Op::BufferAtomicMaxI64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MaxI, 64};
+        case Op::BufferAtomicMaxU32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MaxU, 32};
+        case Op::BufferAtomicMaxU64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MaxU, 64};
+        case Op::BufferAtomicAndB32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::And, 32};
+        case Op::BufferAtomicAndB64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::And, 64};
+        case Op::BufferAtomicOrB32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Or, 32};
+        case Op::BufferAtomicOrB64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Or, 64};
+        case Op::BufferAtomicXorB32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Xor, 32};
+        case Op::BufferAtomicXorB64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Xor, 64};
+        case Op::BufferAtomicIncU32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Increment, 32};
+        case Op::BufferAtomicIncU64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Increment, 64};
+        case Op::BufferAtomicDecU32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Decrement, 32};
+        case Op::BufferAtomicDecU64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::Decrement, 64};
+        default:
+            return std::nullopt;
+        }
+    }
+
+    // A buffer atomic on the device address the buffer path computed. VDATA is
+    // the operand register, or the comparator for a compare-exchange (the new
+    // value sits in the next register); the old value is written back to VDATA.
+    [[nodiscard]] Result<void> EmitBufferAtomic(const DecodedInstruction& instruction,
+                                                const BufferAtomicShape& shape,
+                                                IL::ValueId address)
+    {
+        const bool wide = shape.bits == 64;
+        const bool compare = shape.kind == IL::DeviceAtomicKind::CompareExchange;
+        const bool unary = shape.kind == IL::DeviceAtomicKind::Increment ||
+                           shape.kind == IL::DeviceAtomicKind::Decrement;
+        const IL::TypeId valueType = wide ? m_module.types.U64() : m_module.types.U32();
+        const std::uint32_t base = instruction.operands[0].value;
+        const std::uint32_t step = wide ? 2u : 1u;
+
+        IL::ValueId value = IL::InvalidValue;
+        IL::ValueId comparator = IL::InvalidValue;
+        if (!unary)
+        {
+            const std::uint32_t valueIndex = base + (compare ? step : 0u);
+            if (wide)
+            {
+                const auto pair = ReadVgpr64(valueIndex, instruction.pc);
+                if (!pair)
+                    return std::unexpected(pair.error());
+                value = *pair;
+            }
+            else
+            {
+                const auto bits = ReadVgpr(valueIndex, instruction.pc);
+                if (!bits)
+                    return std::unexpected(bits.error());
+                value = *bits;
+            }
+        }
+        if (compare)
+        {
+            if (wide)
+            {
+                const auto pair = ReadVgpr64(base, instruction.pc);
+                if (!pair)
+                    return std::unexpected(pair.error());
+                comparator = *pair;
+            }
+            else
+            {
+                const auto bits = ReadVgpr(base, instruction.pc);
+                if (!bits)
+                    return std::unexpected(bits.error());
+                comparator = *bits;
+            }
+        }
+
+        IL::DeviceAtomicDesc desc;
+        desc.kind = shape.kind;
+        desc.bits = shape.bits;
+        desc.hasComparator = compare;
+        const IL::PayloadId payload = m_module.payloads.Add(desc);
+
+        std::vector<IL::ValueId> operands = {address};
+        if (value != IL::InvalidValue)
+            operands.push_back(value);
+        if (comparator != IL::InvalidValue)
+            operands.push_back(comparator);
+
+        const IL::ValueId guard = CurrentGuard(instruction.pc);
+        const IL::ValueId result = m_builder.IntrinsicValue(valueType,
+                                                            IL::IntrinsicId::DeviceAtomic,
+                                                            operands,
+                                                            payload,
+                                                            instruction.pc,
+                                                            false);
+        ApplyGuard(instruction.pc, guard);
+
+        if (wide)
+            return WriteVgpr64(instruction.operands[0], result, instruction.pc);
+        return WriteDest(instruction.operands[0], result, instruction.pc);
+    }
+
     [[nodiscard]] Result<void> LiftMubuf(const DecodedInstruction& instruction)
     {
         if (instruction.operandCount < 3)
@@ -4218,10 +4368,16 @@ private:
             shape.store = true;
             break;
         default:
-            return std::unexpected(LiftError("SR-GFX-LIFT-081",
-                                             std::string("buffer access is not modeled yet: ") +
-                                                 std::string(ToString(instruction.op)),
-                                             instruction.pc));
+            // The atomics have no load/store shape: they are emitted from the
+            // address below once the descriptor is decoded.
+            if (!BufferAtomicShapeOf(instruction.op).has_value())
+            {
+                return std::unexpected(LiftError("SR-GFX-LIFT-081",
+                                                 std::string("buffer access is not modeled yet: ") +
+                                                     std::string(ToString(instruction.op)),
+                                                 instruction.pc));
+            }
+            break;
         }
 
         const std::uint32_t srsrc = instruction.bufferSrsrc;
@@ -4320,6 +4476,9 @@ private:
                                  static_cast<std::uint16_t>(instruction.op),
                                  false);
         }
+
+        if (const auto atomic = BufferAtomicShapeOf(instruction.op); atomic)
+            return EmitBufferAtomic(instruction, *atomic, sum);
 
         if (shape.store && shape.dwords != 0)
         {

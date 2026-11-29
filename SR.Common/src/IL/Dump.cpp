@@ -91,6 +91,10 @@ std::string DescribePayload(const Module& module, PayloadId id)
                        (value.sampled ? " sampler=" + std::to_string(value.samplerBinding) : std::string()) +
                        " component=" + std::to_string(value.component) +
                        (value.atomic ? " atomic=" + std::to_string(static_cast<int>(value.atomicKind)) : std::string());
+            else if constexpr (std::is_same_v<T, DeviceAtomicDesc>)
+                return "atomic kind=" + std::to_string(static_cast<int>(value.kind)) +
+                       " bits=" + std::to_string(value.bits) +
+                       (value.hasComparator ? " cmpxchg" : std::string());
             else if constexpr (std::is_same_v<T, UserDataDesc>)
                 return "user-data[" + std::to_string(value.index) + "]";
             else if constexpr (std::is_same_v<T, StageIoDesc>)

@@ -68,6 +68,7 @@ enum class IntrinsicId : std::uint16_t
     UserData,
     DeviceLoad,
     DeviceStore,
+    DeviceAtomic,
     ImageLoad,
     ImageStore,
     ImageSample,
@@ -184,6 +185,34 @@ struct ShufflePayload
     std::uint32_t width = 0; // 0 = natural subgroup width
 };
 
+// A buffer atomic on a device address. The operation and width are data, so a
+// new opcode maps onto this instead of onto emitter code.
+enum class DeviceAtomicKind : std::uint8_t
+{
+    Add,
+    Sub,
+    MinU,
+    MinI,
+    MaxU,
+    MaxI,
+    And,
+    Or,
+    Xor,
+    Exchange,
+    CompareExchange,
+    Increment,
+    Decrement,
+};
+
+struct DeviceAtomicDesc
+{
+    DeviceAtomicKind kind = DeviceAtomicKind::Add;
+    std::uint8_t bits = 32; // 32 or 64
+    // A compare-exchange takes the compare value as a third operand; VDATA and
+    // the register above it hold the two inputs.
+    bool hasComparator = false;
+};
+
 struct BarrierPayload
 {
     MemoryScope scope = MemoryScope::Workgroup;
@@ -278,6 +307,7 @@ using Payload = std::variant<std::monostate,
                              VotePayload,
                              ShufflePayload,
                              BarrierPayload,
+                             DeviceAtomicDesc,
                              FencePayload,
                              SampleDesc,
                              DotDesc,

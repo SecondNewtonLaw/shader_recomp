@@ -655,6 +655,88 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                     values[id] = it == result.buffer.end() ? 0 : it->second;
                     break;
                 }
+                if (id == IntrinsicId::DeviceAtomic)
+                {
+                    const auto* payload = instruction.payload != NoPayload
+                                              ? std::get_if<DeviceAtomicDesc>(&module.payloads.Get(instruction.payload))
+                                              : nullptr;
+                    if (payload == nullptr)
+                        return std::unexpected(ExecutionError("SR-IL-INT-021",
+                                                              "device atomic without a descriptor",
+                                                              instruction.sourcePc));
+                    const auto address = static_cast<std::uint64_t>(read(instruction.operands[0]));
+                    const bool wide = payload->bits == 64;
+                    const auto readDeviceWord = [&](std::uint64_t at) {
+                        const auto low = result.device.find(at);
+                        const auto high = result.device.find(at + 4);
+                        return static_cast<std::uint64_t>(low == result.device.end() ? 0u : low->second) |
+                               (wide
+                                    ? (static_cast<std::uint64_t>(high == result.device.end() ? 0u : high->second) << 32)
+                                    : 0u);
+                    };
+                    const std::uint64_t old = readDeviceWord(address);
+                    const std::uint64_t value = read(instruction.operands[1]);
+                    const std::uint64_t comparator = payload->hasComparator
+                                                         ? read(instruction.operands[2])
+                                                         : 0u;
+                    const std::uint64_t mask = wide ? ~0ull : 0xFFFFFFFFull;
+                    std::uint64_t next = old;
+                    switch (payload->kind)
+                    {
+                    case DeviceAtomicKind::Add:
+                        next = old + value;
+                        break;
+                    case DeviceAtomicKind::Sub:
+                        next = old - value;
+                        break;
+                    case DeviceAtomicKind::MinU:
+                        next = std::min(old, value);
+                        break;
+                    case DeviceAtomicKind::MinI:
+                        next = wide ? static_cast<std::uint64_t>(
+                                          std::min(static_cast<std::int64_t>(old), static_cast<std::int64_t>(value)))
+                                    : static_cast<std::uint64_t>(
+                                          std::min(static_cast<std::int32_t>(old), static_cast<std::int32_t>(value)));
+                        break;
+                    case DeviceAtomicKind::MaxU:
+                        next = std::max(old, value);
+                        break;
+                    case DeviceAtomicKind::MaxI:
+                        next = wide ? static_cast<std::uint64_t>(
+                                          std::max(static_cast<std::int64_t>(old), static_cast<std::int64_t>(value)))
+                                    : static_cast<std::uint64_t>(
+                                          std::max(static_cast<std::int32_t>(old), static_cast<std::int32_t>(value)));
+                        break;
+                    case DeviceAtomicKind::And:
+                        next = old & value;
+                        break;
+                    case DeviceAtomicKind::Or:
+                        next = old | value;
+                        break;
+                    case DeviceAtomicKind::Xor:
+                        next = old ^ value;
+                        break;
+                    case DeviceAtomicKind::Exchange:
+                        next = value;
+                        break;
+                    case DeviceAtomicKind::CompareExchange:
+                        next = old == comparator ? value : old;
+                        break;
+                    case DeviceAtomicKind::Increment:
+                        next = old + 1u;
+                        break;
+                    case DeviceAtomicKind::Decrement:
+                        next = old - 1u;
+                        break;
+                    }
+                    next &= mask;
+                    result.device[address] = static_cast<std::uint32_t>(next & 0xFFFFFFFFu);
+                    if (wide)
+                        result.device[address + 4] = static_cast<std::uint32_t>(next >> 32);
+                    if (!instruction.results.empty())
+                        values[instruction.results[0]] = old;
+                    break;
+                }
                 if (id == IntrinsicId::LocalStore)
                 {
                     const auto offset = static_cast<std::uint32_t>(read(instruction.operands[0]));

@@ -1334,6 +1334,58 @@ TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
 #endif
 }
 
+TEST_CASE("buffer atomics return the value they replaced", "[gfx][buffers]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("mubufatomicops.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the buffer atomic fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(4, 0u);
+    options.userDataFromPush = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // add 5 to 10, swap in 0x1234, then a compare-exchange with a matching
+    // comparator; each returns the value it replaced and the word ends at the
+    // stored one.
+    REQUIRE(execution->buffer.at(0) == 10u);
+    REQUIRE(execution->buffer.at(1) == 15u);
+    REQUIRE(execution->buffer.at(2) == 0x1234u);
+    REQUIRE(execution->buffer.at(3) == 0x7777u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a decoded but unmodelled buffer access is refused by name", "[gfx][buffers]")
 {
 #if !defined(SR_CORPUS_ROOT)
@@ -1358,7 +1410,7 @@ TEST_CASE("a decoded but unmodelled buffer access is refused by name", "[gfx][bu
     // The diagnostic names the operation and carries its pc, so a new decode
     // can never be silently lifted as the wrong access shape.
     INFO(SR::ToString(module.error()));
-    REQUIRE(module.error().message.find("buffer_atomic_add") != std::string::npos);
+    REQUIRE(module.error().message.find("buffer_atomic_min_num_f32") != std::string::npos);
 #endif
 }
 

@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 825 of its 905 decoded opcodes (of 1149 in the
-   XML), gfx1030 825 of 905 (of 1153), gfx1200 1267 of 1616 decoded (the
+   count beside it: gfx10 lifts 851 of its 905 decoded opcodes (of 1149 in the
+   XML), gfx1030 851 of 905 (of 1153), gfx1200 1319 of 1616 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    and VOPC compare forms). The numbers say the lifter covers 96% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
