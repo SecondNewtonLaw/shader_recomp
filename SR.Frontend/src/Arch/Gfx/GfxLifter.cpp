@@ -3326,6 +3326,170 @@ private:
         return WriteDest(instruction.operands[0], result, instruction.pc);
     }
 
+    // v_dot2c_f32_f16: the destination accumulates the dot product of two packed
+    // half pairs, in single precision.
+    [[nodiscard]] Result<void> LiftDot2Accumulate(const DecodedInstruction& instruction)
+    {
+        const auto first = ReadBits(instruction.operands[1], instruction.pc);
+        if (!first)
+            return std::unexpected(first.error());
+        const auto second = ReadBits(instruction.operands[2], instruction.pc);
+        if (!second)
+            return std::unexpected(second.error());
+        const auto current = ReadVgpr(instruction.operands[0].value, instruction.pc);
+        if (!current)
+            return std::unexpected(current.error());
+
+        const IL::TypeId f32 = m_module.types.F32();
+        IL::ValueId sum = Bitcast(f32, *current);
+        for (std::uint32_t lane = 0; lane < 2; ++lane)
+        {
+            const std::uint32_t shift = 16 * lane;
+            const IL::ValueId product =
+                Bin(instruction, IL::BinaryOp::FMul,
+                    HalfLaneAsFloat(instruction, *first, shift, false),
+                    HalfLaneAsFloat(instruction, *second, shift, false), f32);
+            sum = Bin(instruction, IL::BinaryOp::FAdd, sum, product, f32);
+        }
+        return WriteDest(instruction.operands[0], Bitcast(m_module.types.U32(), sum),
+                         instruction.pc);
+    }
+
+    // v_dot4c_i32_i8: the destination accumulates the dot product of two packed
+    // four-lane signed byte vectors, in the signed 32-bit domain. Sign extension
+    // is a shift pair, so the product and the sum are ordinary wrapping
+    // arithmetic on the same bits.
+    [[nodiscard]] Result<void> LiftDot4Accumulate(const DecodedInstruction& instruction)
+    {
+        const auto first = ReadBits(instruction.operands[1], instruction.pc);
+        if (!first)
+            return std::unexpected(first.error());
+        const auto second = ReadBits(instruction.operands[2], instruction.pc);
+        if (!second)
+            return std::unexpected(second.error());
+        const auto current = ReadVgpr(instruction.operands[0].value, instruction.pc);
+        if (!current)
+            return std::unexpected(current.error());
+
+        const auto signedByte = [&](IL::ValueId value, std::uint32_t lane) {
+            const IL::ValueId shifted =
+                lane == 0 ? value
+                          : Bin(instruction, IL::BinaryOp::LShr, value,
+                                m_builder.ConstantU32(8 * lane));
+            const IL::ValueId lifted =
+                Bin(instruction, IL::BinaryOp::Shl, shifted, m_builder.ConstantU32(24));
+            return Bin(instruction, IL::BinaryOp::AShr, lifted, m_builder.ConstantU32(24));
+        };
+
+        IL::ValueId sum = *current;
+        for (std::uint32_t lane = 0; lane < 4; ++lane)
+        {
+            const IL::ValueId product =
+                Bin(instruction, IL::BinaryOp::IMul, signedByte(*first, lane),
+                    signedByte(*second, lane));
+            sum = Bin(instruction, IL::BinaryOp::IAdd, sum, product);
+        }
+        return WriteDest(instruction.operands[0], sum, instruction.pc);
+    }
+
+    // v_mul_legacy_f32 follows the DX9 rule: a zero factor makes the product
+    // zero even when the other factor is an infinity or a NaN.
+    [[nodiscard]] Result<void> LiftMulLegacy(const DecodedInstruction& instruction)
+    {
+        const auto first = ReadFloatSource(instruction, 1);
+        if (!first)
+            return std::unexpected(first.error());
+        const auto second = ReadFloatSource(instruction, 2);
+        if (!second)
+            return std::unexpected(second.error());
+
+        const IL::TypeId f32 = m_module.types.F32();
+        const IL::ValueId zero = m_builder.ConstantF32(0.0f);
+        const IL::ValueId firstZero =
+            m_builder.CompareValue(IL::CompareOp::FOrdEq, *first, zero, false);
+        const IL::ValueId secondZero =
+            m_builder.CompareValue(IL::CompareOp::FOrdEq, *second, zero, false);
+        const IL::ValueId product = Bin(instruction, IL::BinaryOp::FMul, *first, *second, f32);
+        IL::ValueId result = m_builder.SelectValue(f32, firstZero, zero, product, false);
+        result = m_builder.SelectValue(f32, secondZero, zero, result, false);
+        return WriteDest(instruction.operands[0], Bitcast(m_module.types.U32(), result),
+                         instruction.pc);
+    }
+
+    // v_cvt_pkrtz_f16_f32 packs two floats into two halves with round toward
+    // zero. SPIR-V has no rounding-mode conversion, so the emulation truncates
+    // the sign-magnitude mantissa by hand: drop the low thirteen bits, rebias the
+    // exponent, and saturate the cases the truncation cannot express - a magnitude
+    // below the smallest half normal flushes to a signed zero, one at or above
+    // 2^16 decays to an infinity, and the non-finite inputs keep their meaning.
+    [[nodiscard]] Result<void> LiftPackRoundToZero(const DecodedInstruction& instruction)
+    {
+        const IL::TypeId u32 = m_module.types.U32();
+        const auto pack = [&](IL::ValueId bits) -> IL::ValueId {
+            // The half's sign is bit 15, so the single's sign bit moves down.
+            const IL::ValueId sign = Bin(
+                instruction, IL::BinaryOp::LShr,
+                Bin(instruction, IL::BinaryOp::And, bits, m_builder.ConstantU32(0x80000000u)),
+                m_builder.ConstantU32(16));
+            const IL::ValueId magnitude = Bin(instruction, IL::BinaryOp::And, bits,
+                                              m_builder.ConstantU32(0x7FFFFFFFu));
+            const IL::ValueId exponent =
+                Bin(instruction, IL::BinaryOp::LShr, magnitude, m_builder.ConstantU32(23));
+            const IL::ValueId mantissa = Bin(instruction, IL::BinaryOp::And, magnitude,
+                                             m_builder.ConstantU32(0x7FFFFFu));
+            const IL::ValueId truncated =
+                Bin(instruction, IL::BinaryOp::LShr, mantissa, m_builder.ConstantU32(13));
+
+            // Half's exponent bias is 112 below the single's: the smallest normal
+            // is exponent 113 and the largest is 142, so 31 or more overflows.
+            const IL::ValueId belowNormal = m_builder.CompareValue(
+                IL::CompareOp::ULe, exponent, m_builder.ConstantU32(112), false);
+            const IL::ValueId aboveNormal = m_builder.CompareValue(
+                IL::CompareOp::UGe, exponent, m_builder.ConstantU32(143), false);
+            const IL::ValueId exponentZero = m_builder.CompareValue(
+                IL::CompareOp::UEq, exponent, m_builder.ConstantU32(0), false);
+            const IL::ValueId exponentAllOnes = m_builder.CompareValue(
+                IL::CompareOp::UEq, exponent, m_builder.ConstantU32(0xFF), false);
+            const IL::ValueId mantissaZero = m_builder.CompareValue(
+                IL::CompareOp::UEq, mantissa, m_builder.ConstantU32(0), false);
+
+            const IL::ValueId biased =
+                Bin(instruction, IL::BinaryOp::ISub, exponent, m_builder.ConstantU32(112));
+            const IL::ValueId normal = Bin(
+                instruction, IL::BinaryOp::Or,
+                Bin(instruction, IL::BinaryOp::Or, sign,
+                    Bin(instruction, IL::BinaryOp::Shl, biased, m_builder.ConstantU32(10))),
+                truncated);
+            const IL::ValueId infinity =
+                Bin(instruction, IL::BinaryOp::Or, sign, m_builder.ConstantU32(0x7C00u));
+            const IL::ValueId quietNan =
+                Bin(instruction, IL::BinaryOp::Or, sign, m_builder.ConstantU32(0x7E00u));
+
+            // Every choice is an IL select: a C++ ternary on a value id
+            // would test the id's truthiness, not the condition it computes.
+            IL::ValueId result = m_builder.SelectValue(u32, belowNormal, sign, normal, false);
+            result = m_builder.SelectValue(u32, aboveNormal, infinity, result, false);
+            result = m_builder.SelectValue(u32, exponentZero, sign, result, false);
+            const IL::ValueId nonFinite =
+                m_builder.SelectValue(u32, mantissaZero, infinity, quietNan, false);
+            result = m_builder.SelectValue(u32, exponentAllOnes, nonFinite, result, false);
+            return result;
+        };
+
+        const auto first = ReadBits(instruction.operands[1], instruction.pc);
+        if (!first)
+            return std::unexpected(first.error());
+        const auto second = ReadBits(instruction.operands[2], instruction.pc);
+        if (!second)
+            return std::unexpected(second.error());
+
+        const IL::ValueId low = pack(*first);
+        const IL::ValueId high =
+            Bin(instruction, IL::BinaryOp::Shl, pack(*second), m_builder.ConstantU32(16));
+        return WriteDest(instruction.operands[0], Bin(instruction, IL::BinaryOp::Or, low, high),
+                         instruction.pc);
+    }
+
     // v_ffbh_i32 counts the leading bits that are the same as the sign bit -
     // which is clz for a non-negative input and clz of the complement for a
     // negative one - and stores -1 when every bit is the sign.
@@ -10649,6 +10813,14 @@ private:
             return LiftConvertRound(instruction, IL::UnaryOp::Floor);
         case Op::V_FfbhI32:
             return LiftFindFirstBitHigh(instruction);
+        case Op::V_Dot2cF32F16:
+            return LiftDot2Accumulate(instruction);
+        case Op::V_Dot4cI32I8:
+            return LiftDot4Accumulate(instruction);
+        case Op::V_MulLegacyF32:
+            return LiftMulLegacy(instruction);
+        case Op::V_CvtPkrtzF16F32:
+            return LiftPackRoundToZero(instruction);
         case Op::V_CvtF32Ubyte0:
             return LiftByteToFloat(instruction, 0);
         case Op::V_CvtF32Ubyte1:

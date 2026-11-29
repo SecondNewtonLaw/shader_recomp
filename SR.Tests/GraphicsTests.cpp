@@ -1957,6 +1957,60 @@ TEST_CASE("a decoded but unmodelled buffer access is refused by name", "[gfx][bu
 #endif
 }
 
+TEST_CASE("the gfx10 dot forms, the legacy multiply and the truncating pack", "[gfx][valu]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("vop2misc.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the VOP2 fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // 1*3 + 2*4 + 0.5 = 11.5; (1,2,3,4).(1,1,1,1) + 5 = 15; 0 * inf = 0 under the
+    // DX9 rule; 2 * 3 = 6; pack(1.0, 1.00146484375) truncates to 0x3C00 and
+    // 0x3C01 where a nearest conversion would round the second up to 0x3C02;
+    // pack(-2.5, 65536.0) gives 0xC100 and the infinity 0x7C00.
+    const std::array<std::uint32_t, 6> expected = {0x41380000u, 15u,          0u,
+                                                   0x40C00000u, 0x3C013C00u, 0x7C00C100u};
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        INFO("dword " << i);
+        REQUIRE(execution->buffer.at(static_cast<std::uint32_t>(i)) == expected[i]);
+    }
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("the gfx10 VOP1 conversions and the leading-bit count", "[gfx][valu]")
 {
 #if !defined(SR_CORPUS_ROOT)

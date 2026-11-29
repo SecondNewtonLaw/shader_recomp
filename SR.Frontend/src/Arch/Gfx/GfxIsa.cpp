@@ -196,6 +196,16 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Vop1, 12, Op::V_CvtRpiI32F32, "v_cvt_rpi_i32_f32", {OperandKind::Vgpr, OperandKind::Src}),
     Make(Encoding::Vop1, 13, Op::V_CvtFlrI32F32, "v_cvt_flr_i32_f32", {OperandKind::Vgpr, OperandKind::Src}),
     Make(Encoding::Vop1, 59, Op::V_FfbhI32, "v_ffbh_i32", {OperandKind::Vgpr, OperandKind::Src}),
+    // Measured the same way: VOP2's opcode is bits 25..31, so llvm-mc's words
+    // 04020702, 0E020702, 1A020702 and 5E020702 are opcodes 2, 7, 13 and 47.
+    Make(Encoding::Vop2, 2, Op::V_Dot2cF32F16, "v_dot2c_f32_f16",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
+    Make(Encoding::Vop2, 7, Op::V_MulLegacyF32, "v_mul_legacy_f32",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
+    Make(Encoding::Vop2, 13, Op::V_Dot4cI32I8, "v_dot4c_i32_i8",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
+    Make(Encoding::Vop2, 47, Op::V_CvtPkrtzF16F32, "v_cvt_pkrtz_f16_f32",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
     Make(Encoding::Vop1, 18, Op::V_CvtF32Ubyte1, "v_cvt_f32_ubyte1", {OperandKind::Vgpr, OperandKind::Src}),
     Make(Encoding::Vop1, 19, Op::V_CvtF32Ubyte2, "v_cvt_f32_ubyte2", {OperandKind::Vgpr, OperandKind::Src}),
     Make(Encoding::Vop1, 20, Op::V_CvtF32Ubyte3, "v_cvt_f32_ubyte3", {OperandKind::Vgpr, OperandKind::Src}),
@@ -3258,6 +3268,14 @@ std::string_view ToString(Op op) noexcept
         return "v_cvt_flr_i32_f32";
     case Op::V_FfbhI32:
         return "v_ffbh_i32";
+    case Op::V_Dot2cF32F16:
+        return "v_dot2c_f32_f16";
+    case Op::V_MulLegacyF32:
+        return "v_mul_legacy_f32";
+    case Op::V_Dot4cI32I8:
+        return "v_dot4c_i32_i8";
+    case Op::V_CvtPkrtzF16F32:
+        return "v_cvt_pkrtz_f16_f32";
     case Op::ImageLoadPck:
         return "image_load_pck";
     case Op::ImageLoadPckSgn:

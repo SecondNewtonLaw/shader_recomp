@@ -1192,6 +1192,11 @@ enum class Op : std::uint16_t
     V_CvtRpiI32F32,
     V_CvtFlrI32F32,
     V_FfbhI32,
+    // VOP2 forms the gfx10 base encodes.
+    V_Dot2cF32F16,
+    V_MulLegacyF32,
+    V_Dot4cI32I8,
+    V_CvtPkrtzF16F32,
     ImageLoadPck,
     ImageLoadPckSgn,
     ImageLoadMipPck,
