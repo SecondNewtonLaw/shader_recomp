@@ -49,13 +49,25 @@ def lifted_ops():
     source_path = os.path.join(ROOT, "SR.Frontend", "src", "Arch", "Gfx", "GfxLifter.cpp")
     source = open(source_path, encoding="utf-8").read()
 
+    # Labels that share one body form a group: `case Op::A:` immediately
+    # followed by `case Op::B:` and then the body. The group refuses when its
+    # shared body refuses, and the whole group is excluded - not just the label
+    # the refusal text happens to follow, and not just the text after the colon
+    # (the label's own `Op::X` mention sits before it).
+    labels = [m for m in re.finditer(r"(?:case Op::\w+|default):", source)]
+    groups = []
+    for match in labels:
+        if groups and re.fullmatch(r"\s*(?://[^\n]*\n\s*)*", source[groups[-1][-1].end():match.start()]):
+            groups[-1].append(match)
+        else:
+            groups.append([match])
+
     refusals = []
-    for match in re.finditer(r"case Op::\w+:", source):
-        following = re.search(r"case Op::\w+:|default:", source[match.end():])
-        stop = match.end() + following.start() if following else len(source)
-        body = source[match.end():stop]
+    for index, group in enumerate(groups):
+        stop = groups[index + 1][0].start() if index + 1 < len(groups) else len(source)
+        body = source[group[-1].end():stop]
         if "LiftError(" in body or "return std::unexpected(" in body:
-            refusals.append((match.end(), stop))
+            refusals.append((group[0].start(), stop))
 
     lifted = set()
     for match in re.finditer(r"Op::(\w+)", source):

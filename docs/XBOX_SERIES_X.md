@@ -235,13 +235,15 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 817 of its 842 decoded opcodes (of 1149 in the
-   XML), gfx1030 817 of 842 (of 1153), gfx1200 1268 of 1553 decoded (the
+   count beside it: gfx10 lifts 787 of its 842 decoded opcodes (of 1149 in the
+   XML), gfx1030 787 of 842 (of 1153), gfx1200 1230 of 1553 decoded (the
    decoded count exceeds the XML total because table entries include aliases
-   and VOPC compare forms). The numbers say the lifter covers 95% of what the
-   tables decode; the gap is decoding, not lifting. A case can still refuse
-   deeper, so the lifted count is an upper bound and the decoded count is
-   exact. The title shader-pack sweep needs real data.
+   and VOPC compare forms). The numbers say the lifter covers 93% of what the
+   tables decode; the gap is decoding, not lifting. A case body that only
+   refuses the instruction, and every label sharing that body, is counted as
+   unlifted - a refusal label is not a lift - but a case can still call a
+   helper that refuses deeper, so the lifted count remains an upper bound and
+   the decoded count is exact. The title shader-pack sweep needs real data.
 
 Phases 5-6 extend the IL and the emitter, not the number of special cases: the
 stages and resources already have IL declarations (`Module::inputs`,
