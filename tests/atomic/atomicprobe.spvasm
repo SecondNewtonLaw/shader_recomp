@@ -1,0 +1,36 @@
+; One OpAtomicIAdd on a device address taken from the push constants, which
+; SR.VkRun fills with the buffer's address (--vsharp 0). The atomic writes its
+; result back into the buffer through a second physical pointer, so the printed
+; words are: memory after the atomic, then the value it returned.
+OpCapability Shader
+OpCapability Int64
+OpCapability PhysicalStorageBufferAddresses
+OpMemoryModel PhysicalStorageBuffer64 GLSL450
+OpEntryPoint GLCompute %main "main"
+OpExecutionMode %main LocalSize 1 1 1
+OpDecorate %push Block
+OpMemberDecorate %push 0 Offset 0
+%void = OpTypeVoid
+%ulong = OpTypeInt 64 0
+%uint = OpTypeInt 32 0
+%uint_0 = OpConstant %uint 0
+%uint_1 = OpConstant %uint 1
+%uint_5 = OpConstant %uint 5
+%ulong_4 = OpConstant %ulong 4
+%fn = OpTypeFunction %void
+%push = OpTypeStruct %ulong
+%ptr_push = OpTypePointer PushConstant %push
+%pushvar = OpVariable %ptr_push PushConstant
+%ptr_push_ulong = OpTypePointer PushConstant %ulong
+%ptr_psb_uint = OpTypePointer PhysicalStorageBuffer %uint
+%main = OpFunction %void None %fn
+%label = OpLabel
+%bptr = OpAccessChain %ptr_push_ulong %pushvar %uint_0
+%base = OpLoad %ulong %bptr
+%addr0 = OpConvertUToPtr %ptr_psb_uint %base
+%old = OpAtomicIAdd %uint %addr0 %uint_1 %uint_0 %uint_5
+%plus4 = OpIAdd %ulong %base %ulong_4
+%addr1 = OpConvertUToPtr %ptr_psb_uint %plus4
+OpStore %addr1 %old Aligned 4
+OpReturn
+OpFunctionEnd

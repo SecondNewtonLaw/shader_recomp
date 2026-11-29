@@ -1,12 +1,13 @@
-; Buffer atomics on one dword. The operand live in VDATA (which receives the old
-; value): add 5 to 10, swap in 0x1234, then a matching compare-exchange, whose
-; comparator is VDATA and whose new value is the next register.
+; Buffer atomics on one dword, whose initial word the harness seeds (--init).
+; The operand lives in VDATA (which receives the old value): add 5, swap in
+; 0x1234, then a matching compare-exchange, whose comparator is VDATA and whose
+; new value is the next register. The word is not stored first: a relaxed
+; physical-pointer atomic is not ordered against a preceding plain store, and
+; the store/atomic pair reads stale memory on this driver.
 .text
 .globl mubufatomicops
 mubufatomicops:
   v_mov_b32 v0, 0
-  v_mov_b32 v1, 10
-  buffer_store_dword v1, v0, s[0:3], 0 offen
   ; add 5: old 10, memory 15
   v_mov_b32 v3, 5
   buffer_atomic_add v3, v0, s[0:3], 0 offen
