@@ -34,6 +34,19 @@ TOTALS = {
     "gfx1200": 1264, # RDNA4
 }
 
+def refuses_whole_body(body):
+    """True when a case body does nothing but report the instruction unlifted.
+
+    The first statement decides: a body that lifts and then refuses a subset
+    (a format it cannot convert, a shape it cannot model) still lifts the
+    instruction, so it must not be excluded.
+    """
+    text = re.sub(r"//[^\n]*", "", body).strip()
+    if text.startswith("{"):
+        text = text[1:].strip()
+    return text.startswith("return std::unexpected(") or text.startswith("return LiftError(")
+
+
 def lifted_ops():
     """Opcodes the lifter actually dispatches.
 
@@ -66,7 +79,7 @@ def lifted_ops():
     for index, group in enumerate(groups):
         stop = groups[index + 1][0].start() if index + 1 < len(groups) else len(source)
         body = source[group[-1].end():stop]
-        if "LiftError(" in body or "return std::unexpected(" in body:
+        if refuses_whole_body(body):
             refusals.append((group[0].start(), stop))
 
     lifted = set()
