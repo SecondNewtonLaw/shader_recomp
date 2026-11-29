@@ -3876,7 +3876,7 @@ private:
             instruction.op != Op::ImageStore && instruction.op != Op::ImageSample &&
             instruction.op != Op::ImageSampleL && instruction.op != Op::ImageSampleLz &&
             instruction.op != Op::ImageSampleB && instruction.op != Op::ImageSampleC &&
-            instruction.op != Op::ImageSampleD &&
+            instruction.op != Op::ImageSampleCL && instruction.op != Op::ImageSampleD &&
             instruction.op != Op::ImageGetResinfo &&
             instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 && !atomicKind)
         {
@@ -3925,11 +3925,12 @@ private:
         // the sampler.
         const bool sampled = instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleL ||
                              instruction.op == Op::ImageSampleLz || instruction.op == Op::ImageSampleB ||
-                             instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleD ||
-                             instruction.op == Op::ImageGather4;
+                             instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
+                             instruction.op == Op::ImageSampleD || instruction.op == Op::ImageGather4;
         // A comparison sample reads the depth surface through a comparison
         // sampler; the test ABI keeps those in their own banks.
-        const bool compareSample = instruction.op == Op::ImageSampleC;
+        const bool compareSample =
+            instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL;
         std::uint32_t binding = 0;
         for (std::size_t i = 0; i < m_imageBindings.size(); ++i)
         {
@@ -4059,8 +4060,10 @@ private:
             access.sampleMode = instruction.op == Op::ImageSampleL   ? 1u
                                 : instruction.op == Op::ImageSampleD ? 2u
                                 : instruction.op == Op::ImageSampleB ? 3u
-                                : instruction.op == Op::ImageSampleC ? 4u
-                                                                     : 0u;
+                                : instruction.op == Op::ImageSampleC ||
+                                          instruction.op == Op::ImageSampleCL
+                                      ? 4u
+                                      : 0u;
             const IL::PayloadId payload = m_module.payloads.Add(access);
 
             // image_sample_lz asks for level zero, which is the level the
@@ -4069,7 +4072,8 @@ private:
             if (instruction.op == Op::ImageLoad ||
                 instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleLz ||
                 instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
-                instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleD)
+                instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
+                instruction.op == Op::ImageSampleD)
             {
                 std::vector<IL::ValueId> coordinates{*x, *y};
                 if (instruction.op == Op::ImageSampleD)
@@ -4087,16 +4091,29 @@ private:
                     }
                 }
                 if (instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
-                    instruction.op == Op::ImageSampleC)
+                    instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL)
                 {
-                    // The level, the bias or the depth reference - whichever the
-                    // form takes - is the third address dword.
-                    Operand level = *vaddrOperand;
-                    level.value += 2;
-                    const auto levelValue = ReadBits(level, instruction.pc);
-                    if (!levelValue)
-                        return std::unexpected(levelValue.error());
-                    coordinates.push_back(*levelValue);
+                    // The third address dword is the level, the bias, or the depth
+                    // reference; image_sample_c_l carries the depth reference
+                    // there and the level in the dword above it (measured on the
+                    // device: with the two swapped the comparison follows the
+                    // level instead of the reference).
+                    Operand third = *vaddrOperand;
+                    third.value += 2;
+                    const auto thirdValue = ReadBits(third, instruction.pc);
+                    if (!thirdValue)
+                        return std::unexpected(thirdValue.error());
+                    coordinates.push_back(*thirdValue);
+
+                    if (instruction.op == Op::ImageSampleCL)
+                    {
+                        Operand fourth = *vaddrOperand;
+                        fourth.value += 3;
+                        const auto fourthValue = ReadBits(fourth, instruction.pc);
+                        if (!fourthValue)
+                            return std::unexpected(fourthValue.error());
+                        coordinates.push_back(*fourthValue);
+                    }
                 }
                 const IL::ValueId value = m_builder.IntrinsicValue(
                     m_module.types.U32(),

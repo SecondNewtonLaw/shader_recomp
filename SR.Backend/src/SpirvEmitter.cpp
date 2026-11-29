@@ -3212,7 +3212,8 @@ private:
                     // sampler's compare operation holds for the depth reference
                     // and the texel, 0.0 otherwise. The level is explicit so a
                     // compute stage needs no derivative group.
-                    if (instruction.operands.size() != 3)
+                    // Three operands carry the reference alone; four add a level.
+                    if (instruction.operands.size() != 3 && instruction.operands.size() != 4)
                         return std::unexpected(EmitError("SR-SPV-124",
                                                          "a comparison sample needs a depth reference",
                                                          instruction.sourcePc));
@@ -3223,10 +3224,23 @@ private:
                     const std::uint32_t referenceFloat = NewId();
                     Op(OpBitcast, {m_imageVec4Element, referenceFloat, *reference});
 
+                    // image_sample_c_l adds the level after the reference; the
+                    // plain comparison samples level zero.
+                    std::uint32_t levelId = m_imageZeroLod;
+                    if (instruction.operands.size() == 4)
+                    {
+                        const auto level = ValueId(function, instruction.operands[3]);
+                        if (!level)
+                            return std::unexpected(
+                                EmitError("SR-SPV-125", "invalid comparison sample level", instruction.sourcePc));
+                        levelId = NewId();
+                        Op(OpBitcast, {m_imageVec4Element, levelId, *level});
+                    }
+
                     const std::uint32_t texel = NewId();
                     Op(OpImageSampleDrefExplicitLod,
                        {m_imageVec4Element, texel, sampledObject, floatCoordinate, referenceFloat,
-                        2 /* Lod */, m_imageZeroLod});
+                        2 /* Lod */, levelId});
 
                     const IL::ValueId resultValue = instruction.results[0];
                     const auto resultType = EmitType(function.values[resultValue].type);

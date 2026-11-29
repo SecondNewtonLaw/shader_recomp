@@ -90,3 +90,26 @@ if ($compareWords.Count -lt 2 -or $compareWords[0] -ne "1065353216" -or $compare
 }
 
 Write-Host "PASS: image_sample_c compared 0.25 below the 0.5 surface (1.0) and 0.75 above it (0.0)"
+
+# image_sample_c_l picks the level it compares. The surface holds 0.5 in level 0
+# and 0.9 in level 1, so a reference of 0.7 is false at level 0 and true at
+# level 1: a lift that ignored the level would return one value twice.
+$levelFixture = Join-Path $root "tests/corpus/gfx1030/imagesampleclod.hsaco"
+$levelTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imagesampleclod.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --spirv $levelTranslated $levelFixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the comparison level fixture did not translate"
+    exit 1
+}
+$levelRun = & $vkrun $levelTranslated 2 --vsharp 0 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the comparison level fixture did not run: $levelRun"
+    exit 1
+}
+$levelWords = @((($levelRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($levelWords.Count -lt 2 -or $levelWords[0] -ne "1065353216" -or $levelWords[1] -ne "0") {
+    Write-Host "FAIL: expected level 1 true then level 0 false (1065353216 0), got '$($levelWords -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: image_sample_c_l compared the same 0.7 reference as true at level 1 (0.9) and false at level 0 (0.5)"

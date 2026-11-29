@@ -417,14 +417,15 @@ int main(int argc, char** argv)
 
     // A compare sampler needs a surface whose format supports depth comparison,
     // which RGBA32F does not report. The comparison fixtures sample this D32
-    // image instead; every texel holds 0.5, so a reference below it compares true
-    // and one above it compares false.
+    // image instead: level 0 holds 0.5 and level 1 holds 0.9, so a reference
+    // between them compares false at level 0 and true at level 1, and a reference
+    // below or above both compares the same way at either level.
     VkImageCreateInfo depthInfo{};
     depthInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     depthInfo.imageType = VK_IMAGE_TYPE_2D;
     depthInfo.format = VK_FORMAT_D32_SFLOAT;
     depthInfo.extent = {imageExtent, imageExtent, 1};
-    depthInfo.mipLevels = 1;
+    depthInfo.mipLevels = 2;
     depthInfo.arrayLayers = 1;
     depthInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     depthInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -472,7 +473,7 @@ int main(int argc, char** argv)
     depthViewInfo.image = depthImage;
     depthViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
     depthViewInfo.format = VK_FORMAT_D32_SFLOAT;
-    depthViewInfo.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    depthViewInfo.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 2, 0, 1};
     VkImageView depthView = VK_NULL_HANDLE;
     if (vkCreateImageView(device.logical, &depthViewInfo, nullptr, &depthView) != VK_SUCCESS)
     {
@@ -820,7 +821,7 @@ int main(int argc, char** argv)
     depthToClear.image = depthImage;
     depthToClear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     depthToClear.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    depthToClear.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    depthToClear.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 2, 0, 1};
     depthToClear.srcAccessMask = 0;
     depthToClear.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
@@ -828,9 +829,15 @@ int main(int argc, char** argv)
 
     VkClearDepthStencilValue depthValue{};
     depthValue.depth = 0.5f;
-    const VkImageSubresourceRange depthRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    const VkImageSubresourceRange depthLevel0{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
     vkCmdClearDepthStencilImage(command, depthImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &depthValue, 1,
-                                &depthRange);
+                                &depthLevel0);
+    VkClearDepthStencilValue depthValueOne{};
+    depthValueOne.depth = 0.9f;
+    const VkImageSubresourceRange depthLevel1{VK_IMAGE_ASPECT_DEPTH_BIT, 1, 1, 0, 1};
+    vkCmdClearDepthStencilImage(command, depthImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &depthValueOne, 1,
+                                &depthLevel1);
+    const VkImageSubresourceRange depthRange{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 2, 0, 1};
 
     VkImageMemoryBarrier depthToShader = toGeneral;
     depthToShader.image = depthImage;
