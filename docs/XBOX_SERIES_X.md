@@ -167,8 +167,8 @@ optimisation, not the contract.
 | ISA lift | ALU, compare, conversion, branch, scalar, buffer/global/flat/scratch memory, `v_interp_p1/p2/mov`, `exp` (including `exp prim`), wave ballots, image load/store/sample through T#/S#, typed buffers for raw 32-bit formats | converting typed-buffer formats, NGG, matrices |
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
-| Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1`: 114 of 117 fixtures translated and driver-accepted, three refused by design; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
+| Verification | `tests/sweep.ps1`: 115 of 118 fixtures translated and driver-accepted, three refused by design; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 887 of its 1031 decoded opcodes (of 1149 in the
-   XML), gfx1030 887 of 1031 (of 1153), gfx1200 1497 of 1729 decoded (the
+   count beside it: gfx10 lifts 888 of its 1031 decoded opcodes (of 1149 in the
+   XML), gfx1030 888 of 1031 (of 1153), gfx1200 1498 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    and VOPC compare forms). The numbers say the lifter covers 86% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
@@ -293,6 +293,15 @@ Each phase ends with something executable, not with a table entry.
    and 0.9), and `gfx1030/imagesampleclod` compares the same 0.7 reference at
    level 1 (true) and level 0 (false), so a lift that dropped the level would
    return one value twice.
+   `image_sample_c_d` adds the gradient pair instead of the level: the depth
+   reference sits in the third address dword and the four gradient components
+   follow it (measured the same way), the IL access carries seven operands and
+   the emitter issues `OpImageSampleDrefExplicitLod` with `Grad`.
+   `gfx1030/imagesamplecd` uses a gradient of 0.5 texels per unit over a 4x4
+   level 0, which is LOD 1, and returns true against the 0.9 surface there and
+   false with zero gradients at the 0.5 surface. `image_sample_c_b` stays
+   refused: its bias would ride the same driver behaviour that ignores a bias
+   in a compute stage, so it cannot be verified here.
 
 Phases 5-6 extend the IL and the emitter, not the number of special cases: the
 stages and resources already have IL declarations (`Module::inputs`,
