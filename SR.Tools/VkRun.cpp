@@ -31,6 +31,10 @@ struct Device
     VkDevice logical = VK_NULL_HANDLE;
     std::uint32_t queueFamily = 0;
     VkQueue queue = VK_NULL_HANDLE;
+    // Mesh shaders are optional: the device reports the extension and the
+    // feature, and the harness only enables them together.
+    bool mesh = false;
+    PFN_vkCmdDrawMeshTasksEXT drawMeshTasks = nullptr;
 };
 
 Device CreateDevice(VkInstance instance)
@@ -64,27 +68,65 @@ Device CreateDevice(VkInstance instance)
             // device first: enabling a feature it does not report is invalid.
             VkPhysicalDeviceVulkan12Features supported{};
             supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+            VkPhysicalDeviceVulkan13Features supported13{};
+            supported13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+            VkPhysicalDeviceMeshShaderFeaturesEXT supportedMesh{};
+            supportedMesh.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+            supported.pNext = &supported13;
+            supported13.pNext = &supportedMesh;
 
             VkPhysicalDeviceFeatures2 queried{};
             queried.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
             queried.pNext = &supported;
             vkGetPhysicalDeviceFeatures2(physical, &queried);
 
+            std::uint32_t extensionCount = 0;
+            vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, nullptr);
+            std::vector<VkExtensionProperties> extensions(extensionCount);
+            vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, extensions.data());
+            bool meshExtension = false;
+            for (const VkExtensionProperties& entry : extensions)
+            {
+                if (std::strcmp(entry.extensionName, VK_EXT_MESH_SHADER_EXTENSION_NAME) == 0)
+                    meshExtension = true;
+            }
+            const bool mesh = meshExtension && supportedMesh.meshShader == VK_TRUE &&
+                              supported13.dynamicRendering == VK_TRUE;
+
             VkPhysicalDeviceVulkan12Features features12{};
             features12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
             features12.bufferDeviceAddress = supported.bufferDeviceAddress;
+            VkPhysicalDeviceVulkan13Features features13{};
+            features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+            features13.dynamicRendering = supported13.dynamicRendering;
+            VkPhysicalDeviceMeshShaderFeaturesEXT featuresMesh{};
+            featuresMesh.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+            featuresMesh.meshShader = mesh ? VK_TRUE : VK_FALSE;
+            features12.pNext = &features13;
+            features13.pNext = &featuresMesh;
+
+            const char* enabledExtensions[] = {VK_EXT_MESH_SHADER_EXTENSION_NAME};
 
             VkDeviceCreateInfo deviceInfo{};
             deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
             deviceInfo.pNext = &features12;
             deviceInfo.queueCreateInfoCount = 1;
             deviceInfo.pQueueCreateInfos = &queueInfo;
+            if (mesh)
+            {
+                deviceInfo.enabledExtensionCount = 1;
+                deviceInfo.ppEnabledExtensionNames = enabledExtensions;
+            }
 
             Device device;
             device.physical = physical;
             device.queueFamily = i;
             if (vkCreateDevice(physical, &deviceInfo, nullptr, &device.logical) != VK_SUCCESS)
                 continue;
+            device.mesh = mesh;
+            if (mesh)
+                device.drawMeshTasks =
+                    reinterpret_cast<PFN_vkCmdDrawMeshTasksEXT>(vkGetDeviceProcAddr(device.logical, "vkCmdDrawMeshTasksEXT"));
             vkGetDeviceQueue(device.logical, i, 0, &device.queue);
             return device;
         }
@@ -99,7 +141,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::cerr << "usage: SR.VkRun <module.spv> [words] [--push d0,d1,...] [--vsharp N] [--init d0,d1,...]\n";
+        std::cerr << "usage: SR.VkRun <module.spv> [words] [--push d0,d1,...] [--vsharp N] [--init d0,d1,...] [--mesh]\n";
         return 2;
     }
 
@@ -107,6 +149,7 @@ int main(int argc, char** argv)
     std::vector<std::uint32_t> pushData(32, 0);
     std::vector<std::uint32_t> initialValues(64, 0);
     std::uint32_t vsharpAt = 0xFFFFFFFFu;
+    bool meshPipeline = false;
     int argumentStart = 2;
     for (int i = 2; i < argc; ++i)
     {
@@ -121,6 +164,11 @@ int main(int argc, char** argv)
                 pushData[slot++] = static_cast<std::uint32_t>(std::stoul(std::string(text.substr(0, comma)), nullptr, 0));
                 text = comma == std::string_view::npos ? std::string_view() : text.substr(comma + 1);
             }
+            continue;
+        }
+        if (argument == "--mesh")
+        {
+            meshPipeline = true;
             continue;
         }
         if (argument == "--vsharp" && i + 1 < argc)
@@ -181,6 +229,15 @@ int main(int argc, char** argv)
         vkDestroyInstance(instance, nullptr);
         return 1;
     }
+    if (meshPipeline && (!device.mesh || device.drawMeshTasks == nullptr))
+    {
+        std::cerr << "this device does not run mesh shaders\n";
+        vkDestroyDevice(device.logical, nullptr);
+        vkDestroyInstance(instance, nullptr);
+        return 1;
+    }
+    const VkShaderStageFlags shaderStage =
+        meshPipeline ? VK_SHADER_STAGE_MESH_BIT_EXT : VK_SHADER_STAGE_COMPUTE_BIT;
 
     const VkDeviceSize bufferSize = 4096;
     VkBufferCreateInfo bufferInfo{};
@@ -339,13 +396,13 @@ int main(int argc, char** argv)
     binding.binding = 0;
     binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    binding.stageFlags = shaderStage;
 
     VkDescriptorSetLayoutBinding imageBinding{};
     imageBinding.binding = 1;
     imageBinding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     imageBinding.descriptorCount = 1;
-    imageBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    imageBinding.stageFlags = shaderStage;
 
     // The image model reserves bindings 8.. for sampled images and 16.. for
     // samplers, so a shader can use both kinds in one set.
@@ -353,13 +410,13 @@ int main(int argc, char** argv)
     sampledBinding.binding = 8;
     sampledBinding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     sampledBinding.descriptorCount = 1;
-    sampledBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    sampledBinding.stageFlags = shaderStage;
 
     VkDescriptorSetLayoutBinding samplerBinding{};
     samplerBinding.binding = 16;
     samplerBinding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
     samplerBinding.descriptorCount = 1;
-    samplerBinding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    samplerBinding.stageFlags = shaderStage;
 
     const VkDescriptorSetLayoutBinding bindings[] = {binding, imageBinding, sampledBinding, samplerBinding};
     VkDescriptorSetLayoutCreateInfo setLayoutInfo{};
@@ -470,7 +527,7 @@ int main(int argc, char** argv)
     }
 
     VkPushConstantRange pushRange{};
-    pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    pushRange.stageFlags = shaderStage;
     pushRange.offset = 0;
     pushRange.size = static_cast<std::uint32_t>(pushData.size() * sizeof(std::uint32_t));
 
@@ -483,19 +540,61 @@ int main(int argc, char** argv)
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     vkCreatePipelineLayout(device.logical, &layoutInfo, nullptr, &pipelineLayout);
 
-    VkComputePipelineCreateInfo pipelineInfo{};
-    pipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-    pipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    pipelineInfo.stage.module = module;
-    pipelineInfo.stage.pName = "main";
-    pipelineInfo.layout = pipelineLayout;
-
     VkPipeline pipeline = VK_NULL_HANDLE;
-    if (vkCreateComputePipelines(device.logical, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline) != VK_SUCCESS)
+    if (meshPipeline)
     {
-        std::cerr << "pipeline creation failed\n";
-        return 1;
+        // A mesh pipeline is a graphics pipeline whose only stage is the mesh
+        // shader. This probe rasterizes nothing, so it discards primitives and
+        // renders to no attachment - dynamic rendering with no color formats.
+        VkPipelineShaderStageCreateInfo stage{};
+        stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stage.stage = VK_SHADER_STAGE_MESH_BIT_EXT;
+        stage.module = module;
+        stage.pName = "main";
+
+        VkPipelineRasterizationStateCreateInfo rasterization{};
+        rasterization.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+        rasterization.rasterizerDiscardEnable = VK_TRUE;
+        rasterization.polygonMode = VK_POLYGON_MODE_FILL;
+        rasterization.cullMode = VK_CULL_MODE_NONE;
+        rasterization.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        rasterization.lineWidth = 1.0f;
+
+        VkPipelineRenderingCreateInfo rendering{};
+        rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+        rendering.colorAttachmentCount = 0;
+
+        VkGraphicsPipelineCreateInfo pipelineInfo{};
+        pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        pipelineInfo.pNext = &rendering;
+        pipelineInfo.stageCount = 1;
+        pipelineInfo.pStages = &stage;
+        pipelineInfo.pRasterizationState = &rasterization;
+        pipelineInfo.layout = pipelineLayout;
+
+        if (vkCreateGraphicsPipelines(device.logical, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline) !=
+            VK_SUCCESS)
+        {
+            std::cerr << "mesh pipeline creation failed\n";
+            return 1;
+        }
+    }
+    else
+    {
+        VkComputePipelineCreateInfo pipelineInfo{};
+        pipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        pipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        pipelineInfo.stage.module = module;
+        pipelineInfo.stage.pName = "main";
+        pipelineInfo.layout = pipelineLayout;
+
+        if (vkCreateComputePipelines(device.logical, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline) !=
+            VK_SUCCESS)
+        {
+            std::cerr << "pipeline creation failed\n";
+            return 1;
+        }
     }
 
     VkCommandPoolCreateInfo commandPoolInfo{};
@@ -528,7 +627,8 @@ int main(int argc, char** argv)
     toGeneral.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(command,
                          VK_PIPELINE_STAGE_HOST_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         meshPipeline ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT
+                                      : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          0,
                          0,
                          nullptr,
@@ -536,11 +636,16 @@ int main(int argc, char** argv)
                          nullptr,
                          1,
                          &toGeneral);
-    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-    vkCmdPushConstants(command, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+    const VkPipelineBindPoint bindPoint =
+        meshPipeline ? VK_PIPELINE_BIND_POINT_GRAPHICS : VK_PIPELINE_BIND_POINT_COMPUTE;
+    vkCmdBindPipeline(command, bindPoint, pipeline);
+    vkCmdPushConstants(command, pipelineLayout, shaderStage, 0,
                        static_cast<std::uint32_t>(pushData.size() * sizeof(std::uint32_t)), pushData.data());
-    vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
-    vkCmdDispatch(command, 1, 1, 1);
+    vkCmdBindDescriptorSets(command, bindPoint, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
+    if (meshPipeline)
+        device.drawMeshTasks(command, 1, 1, 1);
+    else
+        vkCmdDispatch(command, 1, 1, 1);
 
     VkBufferMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;

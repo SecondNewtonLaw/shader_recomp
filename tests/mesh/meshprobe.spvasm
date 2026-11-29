@@ -1,0 +1,32 @@
+OpCapability Shader
+OpCapability MeshShadingEXT
+OpExtension "SPV_EXT_mesh_shader"
+OpMemoryModel Logical GLSL450
+OpEntryPoint MeshEXT %main "main" %buffer
+OpExecutionMode %main LocalSize 1 1 1
+OpExecutionMode %main OutputVertices 1
+OpExecutionMode %main OutputPrimitivesEXT 1
+OpExecutionMode %main OutputPoints
+OpDecorate %buffer DescriptorSet 0
+OpDecorate %buffer Binding 0
+OpDecorate %runtime ArrayStride 4
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %block Block
+%void = OpTypeVoid
+%u32 = OpTypeInt 32 0
+%zero = OpConstant %u32 0
+%value = OpConstant %u32 42
+%fn = OpTypeFunction %void
+%runtime = OpTypeRuntimeArray %u32
+%block = OpTypeStruct %runtime
+%ptrBlock = OpTypePointer StorageBuffer %block
+%ptrU32 = OpTypePointer StorageBuffer %u32
+%buffer = OpVariable %ptrBlock StorageBuffer
+%main = OpFunction %void None %fn
+%label = OpLabel
+%element = OpAccessChain %ptrU32 %buffer %zero %zero
+OpStore %element %value
+OpSetMeshOutputsEXT %zero %zero
+OpReturn
+OpFunctionEnd
+
