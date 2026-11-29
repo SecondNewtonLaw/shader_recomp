@@ -1363,9 +1363,10 @@ TEST_CASE("buffer atomics return the value they replaced", "[gfx][buffers]")
     REQUIRE(module.has_value());
     REQUIRE(SR::IL::VerifyModule(*module).has_value());
 
-    // The initial word comes from the harness, the way the device run seeds it.
+    // The seed comes from the harness, the way the device run passes --init.
     SR::IL::ExecutionOptions executionOptions;
-    executionOptions.deviceMemory[0] = 10;
+    executionOptions.deviceMemory[0] = 100;
+    executionOptions.deviceMemory[4u * 32u] = 1000;
     const auto execution = SR::IL::Interpret(*module, executionOptions);
     std::string executionError;
     if (!execution)
@@ -1373,13 +1374,41 @@ TEST_CASE("buffer atomics return the value they replaced", "[gfx][buffers]")
     INFO(executionError);
     REQUIRE(execution.has_value());
 
-    // add 5 to 10, swap in 0x1234, then a compare-exchange with a matching
-    // comparator; each returns the value it replaced and the word ends at the
-    // stored one.
-    REQUIRE(execution->buffer.at(0) == 10u);
-    REQUIRE(execution->buffer.at(1) == 15u);
-    REQUIRE(execution->buffer.at(2) == 0x1234u);
-    REQUIRE(execution->buffer.at(3) == 0x7777u);
+    // The interpreter models one invocation, so lane 0 is the only lane: its own
+    // atomic turns 100 into 105 and hands back 100, and the contended word at
+    // dword 32 takes a single increment. The device runs the 32 lanes this
+    // module declares, and tests/atomics.ps1 checks that whole picture
+    // (105, 5 x 31, 1032, 100). The words are addressed by byte offset, since
+    // these are physical buffer addresses rather than test-buffer indices.
+    const auto word = [&](std::uint64_t offset) {
+        const auto found = execution->device.find(offset);
+        return found == execution->device.end() ? 0u : found->second;
+    };
+    REQUIRE(word(0) == 105u);
+    REQUIRE(word(4u * 32u) == 1001u);
+    REQUIRE(word(4u * 64u) == 100u);
+    for (std::uint32_t lane = 1; lane < 32; ++lane)
+    {
+        INFO("lane " << lane);
+        REQUIRE(word(4u * lane) == 0u);
+    }
+
+    // The translation is an atomic on the device address, not a load and a
+    // store that happen to agree.
+    std::size_t atomics = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op == SR::IL::Op::Intrinsic &&
+                    instruction.subop == static_cast<std::uint16_t>(SR::IL::IntrinsicId::DeviceAtomic))
+                    ++atomics;
+            }
+        }
+    }
+    REQUIRE(atomics == 2u);
 
     const auto emission = SR::Backend::Reemit(*module);
     std::string emissionError;

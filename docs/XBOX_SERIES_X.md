@@ -167,8 +167,8 @@ optimisation, not the contract.
 | ISA lift | ALU, compare, conversion, branch, scalar, buffer/global/flat/scratch memory, `v_interp_p1/p2/mov`, `exp` (including `exp prim`), wave ballots, image load/store/sample through T#/S#, typed buffers for raw 32-bit formats | converting typed-buffer formats, NGG, matrices |
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
-| Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4 and the integer atomics (format stated by the pipeline, compile-verified only) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1`: 85 fixtures translated, driver-accepted and ISA-probed in parallel, none refused; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4 and the integer atomics (format stated by the pipeline, device-verified) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
+| Verification | `tests/sweep.ps1`: 109 of 111 fixtures translated and driver-accepted, two refused by design; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -268,6 +268,25 @@ Each phase ends with something executable, not with a table entry.
    Limitation: exactly one primitive, position only, and the declared sizes are
    pipeline state from `--mesh` and `LiftOptions` because an NGG program does
    not encode them.
+9. **Buffer atomics (done).** The integer buffer atomics (add, sub, signed and
+   unsigned min/max, and/or/xor, exchange, compare-exchange, increment and
+   decrement, at 32 and 64 bits) lift to one IL intrinsic, `device.atomic`,
+   whose operation, width and comparator flag travel in a payload. The emitter
+   converts the device address to a physical pointer and issues the matching
+   `OpAtomic*` with `Device` scope and `Relaxed` semantics - Vulkan validation
+   rejects any other order on a physical pointer, since no storage-class bit
+   applies to that storage class. Float buffer atomics stay refused by name
+   (they need `SPV_EXT_shader_atomic_float`).
+   Verified on the device by `tests/atomics.ps1`, which is also the record of a
+   trap worth stating: a translated shader keeps the `LocalSize` the lifter
+   declares (32), so a fixture that atomically adds to one word has every lane
+   do it. `gfx1030/mubufatomicops` is therefore written so the answer cannot
+   depend on which lane wins: each lane adds 5 to its own dword, each lane's
+   replaced value lands at dword 64+lane, and every lane adds 1 to one
+   contended word. Seeded 100 / 0x31 / 1000, the device returns 105, 5 x 31,
+   1032 and 100. The hand-written `tests/atomic/atomicprobe.spvasm` pins the
+   driver's own behaviour (seeded 10, leaves 15 and returns 10) so a future
+   mismatch is attributed instead of guessed.
 
 Phases 5-6 extend the IL and the emitter, not the number of special cases: the
 stages and resources already have IL declarations (`Module::inputs`,
