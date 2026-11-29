@@ -231,7 +231,7 @@ Each phase ends with something executable, not with a table entry.
    ES/GS pairing that reads the GSVS ring, remain diagnostics.
 7. **Sweep (done for the corpus).** `tests/sweep.ps1` translates every
    checked-in fixture in parallel, probes each compute module with the driver's
-   compiler and draws the graphics pipelines: 101 of 102 translated and accepted,
+   compiler and draws the graphics pipelines: 102 of 103 translated and accepted,
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded

@@ -1218,6 +1218,77 @@ TEST_CASE("swizzle permutes lanes with its immediate", "[gfx][wave]")
 #endif
 }
 
+TEST_CASE("control flow: loops and both branches of a uniform if", "[gfx][control]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("controlflow.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the control-flow fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+    // Two loops and two if/else regions: the lift is a real multi-block CFG.
+    REQUIRE(module->functions.at(0).blocks.size() >= 9u);
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // n = 3: 0+1+2 = 3 is odd, so 3 + 1000; n = 4: 0+1+2+3 = 6 is even, so
+    // 6 + 100. One dispatch exercises the taken and the not-taken branch.
+    REQUIRE(execution->buffer.at(0) == 1003u);
+    REQUIRE(execution->buffer.at(1) == 106u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+
+    // The emitter structures the reducible regions instead of dispatching, so
+    // the driver sees loops and selections it can fold - which it did: the
+    // driver's ISA is two constant moves and one 64-bit store.
+    bool loopMerge = false;
+    bool selectionMerge = false;
+    bool dispatch = false;
+    for (std::size_t index = 5; index < emission->words.size();)
+    {
+        const std::uint32_t word = emission->words[index];
+        const std::uint16_t opcode = static_cast<std::uint16_t>(word & 0xFFFFu);
+        if (opcode == 246) // OpLoopMerge
+            loopMerge = true;
+        if (opcode == 247) // OpSelectionMerge
+            selectionMerge = true;
+        if (opcode == 251) // OpSwitch: the dispatcher fallback
+            dispatch = true;
+        index += word >> 16;
+    }
+    REQUIRE(loopMerge);
+    REQUIRE(selectionMerge);
+    REQUIRE_FALSE(dispatch);
+#endif
+}
+
 TEST_CASE("a float compare-store compares as floats", "[gfx][lds]")
 {
 #if !defined(SR_CORPUS_ROOT)

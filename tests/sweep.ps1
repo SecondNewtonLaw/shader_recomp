@@ -61,6 +61,7 @@ foreach ($case in $cases) {
         "waveballot" = @("--test-abi", "--wave64")
         "descriptor" = @("--test-abi", "--user-data-push", "4")
         "predicated" = @("--test-abi")
+        "controlflow" = @("--test-abi")
         "imageload"  = @("--test-abi", "--user-data-push", "8")
         "imagesample" = @("--test-abi", "--user-data-push", "12")
         "imagestore" = @("--test-abi", "--user-data-push", "8")
