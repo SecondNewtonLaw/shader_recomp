@@ -300,8 +300,26 @@ Each phase ends with something executable, not with a table entry.
    20 lines, and validates with spirv-val.
    That is a driver lowering defect, recorded with this minimal reproduction; the
    d16 forms stay refused behind it, and the f16 load keeps its conversion. A
-   workaround worth trying next is to extract the field through a byte-granular
-   path (`word & 0xFF` is right) or to feed the conversion from a value the driver
+   workaround was tried and none of them helped. Each probe below is a
+   hand-written module that validates unless it is said otherwise:
+
+   - byte-granular extraction, `(word & 0xFF) | ((word >> 8) & 0xFF) << 8`: the
+     same 0x6000;
+   - two independent loads of the same address, masked separately: both 0x6000;
+   - reading through the V# device address instead of the SSBO: 0x6000;
+   - a single-bit mask, `And(word, 0x2000)`: 0x2000, for a word whose bit 13 is
+     clear, while `And(word, 0x4000)` is right in the same module.
+
+   A store of the loaded value writes 0x43004000 in these same modules, so the
+   arithmetic sees a value with bit 13 set and the store sees one without it. That
+   is a driver miscompile rather than a masking rule, and the four workarounds
+   above do not avoid it. A fifth attempt - round-tripping the value through a
+   Private variable - was assembled with the variable missing from the entry
+   point interface, so its numbers are not cited here.
+   The d16 forms stay refused behind this (SR-GFX-LIFT-081). Settling it needs a
+   systematic sweep over valid modules (one bit of the seed at a time, each
+   module listed in full) and probably an LLPC report; the f16 load path is not
+   the fault and changing it further would be guesswork.
    has not folded.
 
    The numbers say the lifter covers 86% of what the
