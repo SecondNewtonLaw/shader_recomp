@@ -1218,6 +1218,68 @@ TEST_CASE("swizzle permutes lanes with its immediate", "[gfx][wave]")
 #endif
 }
 
+TEST_CASE("a typed buffer store converts and packs its fields", "[gfx][mtbuf]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("tbufferstore.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the typed buffer store fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(4, 0u);
+    options.userDataFromPush = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // 8_8_8_8_UNORM: 1.0 -> 255, then a partial xy store rewrites 0.5 -> 128 and
+    // 1.0 -> 255 while the z field (0.75 -> 191) and w (0) survive;
+    // 16_16_FLOAT: 2.0 -> 0x4000 and 3.5 -> 0x4300;
+    // 16_16_16_16_UNORM: 1.0 -> 0xFFFF, 0.5 -> 0x8000, 0.25 -> 0x4000, 0 -> 0.
+    const std::array<std::uint32_t, 4> expected = {0x00BFFF80u, 0x43004000u, 0x8000FFFFu, 0x00004000u};
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        INFO("dword " << i);
+        REQUIRE(execution->buffer.at(static_cast<std::uint32_t>(i)) == expected[i]);
+    }
+
+    // The stores and the readbacks all address the same 16 bytes.
+    for (const auto& [address, value] : execution->device)
+    {
+        INFO("device address " << address);
+        REQUIRE(address + 4u <= 16u);
+    }
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
 {
 #if !defined(SR_CORPUS_ROOT)

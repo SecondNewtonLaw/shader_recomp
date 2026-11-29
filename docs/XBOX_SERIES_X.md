@@ -246,9 +246,10 @@ Each phase ends with something executable, not with a table entry.
    while a label whose whole body is a refusal does not. The count is still an
    estimate in both directions: a case can call a helper that refuses deeper,
    and a family dispatched by encoding rather than by opcode (flat/global,
-   MIMG, EXP) is attributed only when its op names appear in the lifter, so
-   `Exp` and `GlobalLoadB32` read as unlifted while their fixtures run. The
-   decoded count is exact. The title shader-pack sweep needs real data.
+   MIMG, EXP, typed buffers) is attributed only when its op names appear in
+   the lifter, so `Exp`, `GlobalLoadB32` and the typed-buffer stores read as
+   unlifted while their fixtures run. The decoded count is exact. The title
+   shader-pack sweep needs real data.
 
 Phases 5-6 extend the IL and the emitter, not the number of special cases: the
 stages and resources already have IL declarations (`Module::inputs`,

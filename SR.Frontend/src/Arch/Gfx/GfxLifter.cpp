@@ -3377,22 +3377,6 @@ private:
                                                  "instruction reads " + std::to_string(components),
                                              instruction.pc));
         }
-        // A store writes the components back in the format's own layout: only
-        // the formats whose components are 32 bits wide need no conversion.
-        if (isStore)
-        {
-            for (std::uint32_t i = 0; i < format->components; ++i)
-            {
-                if (format->bits[i] != 32u)
-                {
-                    return std::unexpected(LiftError("SR-GFX-LIFT-094",
-                                                     "typed buffer store of format " +
-                                                         std::to_string(unified) +
-                                                         " is not converted yet",
-                                                     instruction.pc));
-                }
-            }
-        }
 
         if (instruction.operandCount < 3)
             return std::unexpected(
@@ -3489,6 +3473,9 @@ private:
         }
 
         const Operand& data = instruction.operands[0];
+        if (isStore)
+            return StoreTypedBuffer(instruction, *format, address, data, components);
+
         for (std::uint32_t component = 0; component < components; ++component)
         {
             const std::uint32_t bitOffset = format->bitOffsets[component];
@@ -3512,17 +3499,6 @@ private:
 
             Operand slot = data;
             slot.value += component;
-            if (isStore)
-            {
-                const auto value = ReadBits(slot, instruction.pc);
-                if (!value)
-                    return std::unexpected(value.error());
-                const IL::ValueId guard = CurrentGuard(instruction.pc);
-                m_builder.IntrinsicVoid(IL::IntrinsicId::DeviceStore, {element, *value}, IL::NoPayload,
-                                        instruction.pc);
-                ApplyGuard(instruction.pc, guard);
-                continue;
-            }
 
             const IL::ValueId raw = m_builder.IntrinsicValue(m_module.types.U32(),
                                                              IL::IntrinsicId::DeviceLoad,
@@ -3545,6 +3521,183 @@ private:
         }
 
         return {};
+    }
+
+    // A typed buffer store converts each register from f32 to the format field
+    // it lands in and packs the fields into the element's dwords. A partial
+    // store keeps the fields the instruction does not write.
+    [[nodiscard]] Result<void> StoreTypedBuffer(const DecodedInstruction& instruction,
+                                                const BufferFormatInfo& format,
+                                                IL::ValueId address,
+                                                const Operand& data,
+                                                std::uint32_t components)
+    {
+        if (format.elementBytes == 0u || format.elementBytes % 4u != 0u)
+        {
+            return std::unexpected(LiftError("SR-GFX-LIFT-097",
+                                             "typed buffer store of a " +
+                                                 std::to_string(format.elementBytes) +
+                                                 "-byte element is not a whole number of dwords",
+                                             instruction.pc));
+        }
+        const std::uint32_t dwords = format.elementBytes / 4u;
+        if (dwords > 4u)
+            return std::unexpected(LiftError("SR-GFX-LIFT-097",
+                                             "typed buffer element of " + std::to_string(dwords) +
+                                                 " dwords is not modelled",
+                                             instruction.pc));
+
+        std::array<std::uint32_t, 4> keep = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+        std::array<IL::ValueId, 4> value = {IL::InvalidValue, IL::InvalidValue, IL::InvalidValue,
+                                            IL::InvalidValue};
+        for (std::uint32_t component = 0; component < components; ++component)
+        {
+            const std::uint32_t bitOffset = format.bitOffsets[component];
+            const std::uint32_t width = format.bits[component];
+            const std::uint32_t dwordIndex = bitOffset / 32u;
+            const std::uint32_t shift = bitOffset % 32u;
+            if (dwordIndex >= dwords || shift + width > 32u)
+            {
+                return std::unexpected(
+                    LiftError("SR-GFX-LIFT-097", "typed buffer field crosses a dword boundary", instruction.pc));
+            }
+
+            Operand slot = data;
+            slot.value += component;
+            const auto bits = ReadBits(slot, instruction.pc);
+            if (!bits)
+                return std::unexpected(bits.error());
+            const auto narrowed = NarrowBufferComponent(instruction, format, *bits, width);
+            if (!narrowed)
+                return std::unexpected(narrowed.error());
+
+            const std::uint32_t mask = width >= 32u ? 0xFFFFFFFFu : ((1u << width) - 1u);
+            keep[dwordIndex] &= ~(mask << shift);
+            IL::ValueId placed = *narrowed;
+            if (shift != 0)
+                placed = Bin(instruction, IL::BinaryOp::Shl, placed, m_builder.ConstantU32(shift));
+            value[dwordIndex] = value[dwordIndex] == IL::InvalidValue
+                                    ? placed
+                                    : Bin(instruction, IL::BinaryOp::Or, value[dwordIndex], placed);
+        }
+
+        for (std::uint32_t dwordIndex = 0; dwordIndex < dwords; ++dwordIndex)
+        {
+            IL::ValueId element = address;
+            if (dwordIndex != 0)
+            {
+                element = m_builder.Emit(m_module.types.U64(),
+                                         IL::Op::Binary,
+                                         static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
+                                         {address, m_builder.ConstantU64(4ull * dwordIndex)},
+                                         {},
+                                         IL::NoPayload,
+                                         instruction.pc,
+                                         static_cast<std::uint16_t>(instruction.op),
+                                         false);
+            }
+
+            const std::uint32_t kept = keep[dwordIndex];
+            IL::ValueId word = value[dwordIndex] == IL::InvalidValue ? m_builder.ConstantU32(0)
+                                                                     : value[dwordIndex];
+            if (kept != 0xFFFFFFFFu)
+            {
+                const IL::ValueId old = m_builder.IntrinsicValue(m_module.types.U32(),
+                                                                 IL::IntrinsicId::DeviceLoad,
+                                                                 {element},
+                                                                 IL::NoPayload,
+                                                                 instruction.pc,
+                                                                 false);
+                const IL::ValueId previous =
+                    kept == 0u ? m_builder.ConstantU32(0)
+                               : Bin(instruction, IL::BinaryOp::And, old, m_builder.ConstantU32(kept));
+                word = kept == 0u ? word : Bin(instruction, IL::BinaryOp::Or, previous, word);
+            }
+
+            const IL::ValueId guard = CurrentGuard(instruction.pc);
+            m_builder.IntrinsicVoid(IL::IntrinsicId::DeviceStore, {element, word}, IL::NoPayload,
+                                    instruction.pc);
+            ApplyGuard(instruction.pc, guard);
+        }
+        return {};
+    }
+
+    // The reverse of ConvertBufferComponent: a register's f32 bits become the
+    // format field's bits. The scaled and normalised classes round half away
+    // from zero, which is what the converter's nearest rounding is for the
+    // values they can represent exactly.
+    [[nodiscard]] Result<IL::ValueId> NarrowBufferComponent(const DecodedInstruction& instruction,
+                                                            const BufferFormatInfo& format,
+                                                            IL::ValueId value,
+                                                            std::uint32_t width)
+    {
+        const IL::TypeId u32 = m_module.types.U32();
+        const IL::TypeId f32 = m_module.types.F32();
+        const std::uint32_t mask = width >= 32u ? 0xFFFFFFFFu : ((1u << width) - 1u);
+
+        if (format.numeric == BufferFormatClass::Float)
+        {
+            if (width == 32u)
+                return value;
+            if (width != 16u)
+                return std::unexpected(LiftError("SR-GFX-LIFT-097",
+                                                 "float buffer component of " + std::to_string(width) +
+                                                     " bits is not modelled",
+                                                 instruction.pc));
+            const IL::ValueId wide = Bitcast(f32, value);
+            const IL::ValueId half = m_builder.ConvertValue(m_module.types.Float(IL::FloatFormat::F16),
+                                                            IL::ConvertOp::FPTrunc, wide, false);
+            const IL::ValueId narrow = m_builder.Emit(m_module.types.Int(16, false),
+                                                      IL::Op::Bitcast,
+                                                      {},
+                                                      {half},
+                                                      {},
+                                                      IL::NoPayload,
+                                                      instruction.pc,
+                                                      static_cast<std::uint16_t>(instruction.op));
+            return m_builder.ConvertValue(u32, IL::ConvertOp::ZExt, narrow, false);
+        }
+
+        const bool signedValue =
+            format.numeric == BufferFormatClass::SNorm || format.numeric == BufferFormatClass::SScaled;
+        const bool normalised =
+            format.numeric == BufferFormatClass::UNorm || format.numeric == BufferFormatClass::SNorm;
+        const bool scaled = format.numeric == BufferFormatClass::UScaled ||
+                            format.numeric == BufferFormatClass::SScaled;
+
+        IL::ValueId number = Bitcast(f32, value);
+        if (normalised)
+        {
+            const IL::ValueId low =
+                Bin(instruction, IL::BinaryOp::FMax, number, m_builder.ConstantF32(signedValue ? -1.0f : 0.0f), f32);
+            number = Bin(instruction, IL::BinaryOp::FMin, low, m_builder.ConstantF32(1.0f), f32);
+        }
+        if (normalised || scaled)
+        {
+            const float scale =
+                normalised ? (signedValue ? static_cast<float>((1u << (width - 1u)) - 1u)
+                                          : static_cast<float>((1u << width) - 1u))
+                           : 1.0f;
+            number = Bin(instruction, IL::BinaryOp::FMul, number, m_builder.ConstantF32(scale), f32);
+
+            // Round half away from zero: add -0.5 for negatives, +0.5 otherwise,
+            // then let the integer conversion truncate.
+            const IL::ValueId negative =
+                m_builder.CompareValue(IL::CompareOp::FOrdLt, number, m_builder.ConstantF32(0.0f), false);
+            const IL::ValueId halfUp =
+                m_builder.SelectValue(f32, negative, m_builder.ConstantF32(-0.5f),
+                                      m_builder.ConstantF32(0.5f), false);
+            number = Bin(instruction, IL::BinaryOp::FAdd, number, halfUp, f32);
+        }
+
+        const IL::ValueId integer = m_builder.ConvertValue(u32,
+                                                           signedValue ? IL::ConvertOp::FPToSI
+                                                                       : IL::ConvertOp::FPToUI,
+                                                           number,
+                                                           false);
+        return mask >= 0xFFFFFFFFu ? integer
+                                   : Bin(instruction, IL::BinaryOp::And, integer,
+                                         m_builder.ConstantU32(mask));
     }
 
     // One format component's bits become the value the destination register
