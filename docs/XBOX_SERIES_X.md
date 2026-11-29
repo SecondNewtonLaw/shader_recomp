@@ -287,6 +287,22 @@ Each phase ends with something executable, not with a table entry.
    buffer binding - which tells a lowering artifact of the single-buffer ABI
    from a driver defect. The d16 forms stay refused and the f16 load keeps its
    conversion until that probe answers.
+   The separated-buffer probe answered it: reading word 0 through the V# device
+   address and writing the steps through the test-buffer binding reproduces the
+   same 0x6000, so the aliasing is not the cause. A mask sweep then localised it
+   to the input rather than the mask or the width: with `word = 0x43004000`,
+   `And(word, 0xFF)` is 0 (right), `And(word, 0x7FFF)` and `And(word, 0xFFFF)` are
+   both 0x6000 (wrong, bit 13 spuriously set); with `word = 0x00004000` both 16-bit
+   masks are right, and with `word = 0x43000000` both are 0 (right), while the same
+   masks applied to a second word 0x12345678 are right. So the masking works in
+   general and fails for one input: the exact seed the f16 fixtures use, whose
+   high half is 0x4300 and low half 0x4000. Every module involved is hand-written,
+   20 lines, and validates with spirv-val.
+   That is a driver lowering defect, recorded with this minimal reproduction; the
+   d16 forms stay refused behind it, and the f16 load keeps its conversion. A
+   workaround worth trying next is to extract the field through a byte-granular
+   path (`word & 0xFF` is right) or to feed the conversion from a value the driver
+   has not folded.
 
    The numbers say the lifter covers 86% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
