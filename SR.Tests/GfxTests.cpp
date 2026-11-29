@@ -2553,3 +2553,37 @@ TEST_CASE("gfx1030 DS compare-store and permute decode from measured words", "[g
     REQUIRE(scatter->operands[2].kind == OperandKind::DsData0);
     REQUIRE(scatter->operands[2].value == 1u);
 }
+
+TEST_CASE("gfx1030 decodes the MUBUF d16 and atomic forms", "[gfx][decode][mubuf]")
+{
+    using namespace SR::Frontend::Gfx;
+
+    // llvm-mc gfx1030:
+    //   buffer_load_ubyte_d16     v1, v0, s[0:3], 0 offen   E0801000 80000100
+    //   buffer_store_short_d16_hi v2, v0, s[0:3], 0 offen   E06C1000 80000200
+    //   buffer_atomic_add         v3, v0, s[0:3], 0 offen   E0C81000 80000300
+    //   buffer_atomic_fmin_x2 v[4:5], v0, s[0:3], 0 offen   E17C1000 80000400
+    const auto check = [](std::array<std::uint32_t, 2> words, Op expected, std::uint32_t vdata,
+                          std::uint32_t vaddr) {
+        const auto decoded = Decode(words, Arch::Gfx103, 0);
+        INFO("word0 " << std::hex << words[0]);
+        REQUIRE(decoded.has_value());
+        INFO("decoded " << ToString(decoded->op) << " opcode " << std::dec << decoded->opcode);
+        REQUIRE(decoded->op == expected);
+        REQUIRE(decoded->operandCount == 3u);
+        // The decoder resolves both buffer operands to VGPR slots.
+        REQUIRE(decoded->operands[0].kind == OperandKind::Vgpr);
+        REQUIRE(decoded->operands[0].value == vdata);
+        REQUIRE(decoded->operands[1].kind == OperandKind::Vgpr);
+        REQUIRE(decoded->operands[1].value == vaddr);
+    };
+
+    check({0xE0801000u, 0x80000100u}, Op::BufferLoadD16U8, 1u, 0u);
+    check({0xE06C1000u, 0x80000200u}, Op::BufferStoreD16HiB16, 2u, 0u);
+    check({0xE0C81000u, 0x80000300u}, Op::BufferAtomicAddU32, 3u, 0u);
+    check({0xE17C1000u, 0x80000400u}, Op::BufferAtomicMinNumF64, 4u, 0u);
+
+    // Each names its operation, so an unmodelled one is refused by name.
+    REQUIRE(ToString(Op::BufferLoadD16U8) == "buffer_load_d16_u8");
+    REQUIRE(ToString(Op::BufferAtomicMinNumF64) == "buffer_atomic_min_num_f64");
+}

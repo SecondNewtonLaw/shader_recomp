@@ -1334,6 +1334,34 @@ TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
 #endif
 }
 
+TEST_CASE("a decoded but unmodelled buffer access is refused by name", "[gfx][buffers]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("mubufatomic.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the buffer atomic fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    const auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    REQUIRE_FALSE(module.has_value());
+    REQUIRE(module.error().code == "SR-GFX-LIFT-081");
+    // The diagnostic names the operation and carries its pc, so a new decode
+    // can never be silently lifted as the wrong access shape.
+    INFO(SR::ToString(module.error()));
+    REQUIRE(module.error().message.find("buffer_atomic_add") != std::string::npos);
+#endif
+}
+
 TEST_CASE("the compare-with-immediate forms set SCC", "[gfx][scalar]")
 {
 #if !defined(SR_CORPUS_ROOT)

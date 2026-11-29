@@ -829,6 +829,108 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Mubuf, 29, Op::BufferStoreB64, "buffer_store_dwordx2", {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
     Make(Encoding::Mubuf, 30, Op::BufferStoreB128, "buffer_store_dwordx4", {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
     Make(Encoding::Mubuf, 31, Op::BufferStoreB96, "buffer_store_dwordx3", {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 25, Op::BufferStoreD16HiB8, "buffer_store_byte_d16_hi",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 27, Op::BufferStoreD16HiB16, "buffer_store_short_d16_hi",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 32, Op::BufferLoadD16U8, "buffer_load_ubyte_d16",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 33, Op::BufferLoadD16HiU8, "buffer_load_ubyte_d16_hi",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 34, Op::BufferLoadD16I8, "buffer_load_sbyte_d16",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 35, Op::BufferLoadD16HiI8, "buffer_load_sbyte_d16_hi",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 36, Op::BufferLoadD16B16, "buffer_load_short_d16",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 37, Op::BufferLoadD16HiB16, "buffer_load_short_d16_hi",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 38, Op::BufferLoadD16HiFormatX, "buffer_load_format_d16_hi_x",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 39, Op::BufferStoreD16HiFormatX, "buffer_store_format_d16_hi_x",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 128, Op::BufferLoadD16FormatX, "buffer_load_format_d16_x",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 129, Op::BufferLoadD16FormatXy, "buffer_load_format_d16_xy",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 130, Op::BufferLoadD16FormatXyz, "buffer_load_format_d16_xyz",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 131, Op::BufferLoadD16FormatXyzw, "buffer_load_format_d16_xyzw",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 132, Op::BufferStoreD16FormatX, "buffer_store_format_d16_x",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 133, Op::BufferStoreD16FormatXy, "buffer_store_format_d16_xy",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 134, Op::BufferStoreD16FormatXyz, "buffer_store_format_d16_xyz",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 135, Op::BufferStoreD16FormatXyzw, "buffer_store_format_d16_xyzw",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 48, Op::BufferAtomicSwapB32, "buffer_atomic_swap",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 49, Op::BufferAtomicCmpswapB32, "buffer_atomic_cmpswap",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 50, Op::BufferAtomicAddU32, "buffer_atomic_add",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 51, Op::BufferAtomicSubU32, "buffer_atomic_sub",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 52, Op::BufferAtomicSubClampU32, "buffer_atomic_csub",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 53, Op::BufferAtomicMinI32, "buffer_atomic_smin",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 54, Op::BufferAtomicMinU32, "buffer_atomic_umin",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 55, Op::BufferAtomicMaxI32, "buffer_atomic_smax",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 56, Op::BufferAtomicMaxU32, "buffer_atomic_umax",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 57, Op::BufferAtomicAndB32, "buffer_atomic_and",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 58, Op::BufferAtomicOrB32, "buffer_atomic_or",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 59, Op::BufferAtomicXorB32, "buffer_atomic_xor",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 60, Op::BufferAtomicIncU32, "buffer_atomic_inc",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 61, Op::BufferAtomicDecU32, "buffer_atomic_dec",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 62, Op::BufferAtomicFCmpswapB32, "buffer_atomic_fcmpswap",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 63, Op::BufferAtomicMinNumF32, "buffer_atomic_fmin",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 64, Op::BufferAtomicMaxNumF32, "buffer_atomic_fmax",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 80, Op::BufferAtomicSwapB64, "buffer_atomic_swap_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 81, Op::BufferAtomicCmpswapB64, "buffer_atomic_cmpswap_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 82, Op::BufferAtomicAddU64, "buffer_atomic_add_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 83, Op::BufferAtomicSubU64, "buffer_atomic_sub_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 85, Op::BufferAtomicMinI64, "buffer_atomic_smin_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 86, Op::BufferAtomicMinU64, "buffer_atomic_umin_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 87, Op::BufferAtomicMaxI64, "buffer_atomic_smax_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 88, Op::BufferAtomicMaxU64, "buffer_atomic_umax_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 89, Op::BufferAtomicAndB64, "buffer_atomic_and_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 90, Op::BufferAtomicOrB64, "buffer_atomic_or_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 91, Op::BufferAtomicXorB64, "buffer_atomic_xor_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 92, Op::BufferAtomicIncU64, "buffer_atomic_inc_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 93, Op::BufferAtomicDecU64, "buffer_atomic_dec_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 94, Op::BufferAtomicFCmpswapB64, "buffer_atomic_fcmpswap_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 95, Op::BufferAtomicMinNumF64, "buffer_atomic_fmin_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
+    Make(Encoding::Mubuf, 96, Op::BufferAtomicMaxNumF64, "buffer_atomic_fmax_x2",
+         {OperandKind::MubufVdata, OperandKind::MubufVaddr, OperandKind::MubufSoffset}),
     // MIMG: image loads, stores and samples. The opcode numbers are RDNA2's.
     Make(Encoding::Mimg, 0, Op::ImageLoad, "image_load", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
     Make(Encoding::Mimg, 1, Op::ImageLoadMip, "image_load_mip", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
@@ -3081,6 +3183,8 @@ std::string_view ToString(Op op) noexcept
         return "buffer_atomic_swap_b32";
     case Op::BufferAtomicCmpswapB32:
         return "buffer_atomic_cmpswap_b32";
+    case Op::BufferAtomicFCmpswapB32:
+        return "buffer_atomic_fcmpswap_b32";
     case Op::BufferAtomicAddU32:
         return "buffer_atomic_add_u32";
     case Op::BufferAtomicSubU32:
@@ -3109,6 +3213,8 @@ std::string_view ToString(Op op) noexcept
         return "buffer_atomic_swap_b64";
     case Op::BufferAtomicCmpswapB64:
         return "buffer_atomic_cmpswap_b64";
+    case Op::BufferAtomicFCmpswapB64:
+        return "buffer_atomic_fcmpswap_b64";
     case Op::BufferAtomicAddU64:
         return "buffer_atomic_add_u64";
     case Op::BufferAtomicSubU64:
@@ -3117,10 +3223,14 @@ std::string_view ToString(Op op) noexcept
         return "buffer_atomic_min_i64";
     case Op::BufferAtomicMinU64:
         return "buffer_atomic_min_u64";
+    case Op::BufferAtomicMinNumF64:
+        return "buffer_atomic_min_num_f64";
     case Op::BufferAtomicMaxI64:
         return "buffer_atomic_max_i64";
     case Op::BufferAtomicMaxU64:
         return "buffer_atomic_max_u64";
+    case Op::BufferAtomicMaxNumF64:
+        return "buffer_atomic_max_num_f64";
     case Op::BufferAtomicAndB64:
         return "buffer_atomic_and_b64";
     case Op::BufferAtomicOrB64:
@@ -5311,9 +5421,11 @@ Result<DecodedInstruction> Decode(std::span<const std::uint32_t> words, Arch arc
             return std::unexpected(Error("SR-GFX-017", "truncated buffer instruction", bytePc));
         baseWords = 2;
         wide = (static_cast<std::uint64_t>(words[1]) << 32) | word0;
-        // MUBUF keeps six opcode bits at 18; MTBUF's opcode is three bits at 16
-        // because its format fields start at 19.
-        opcode = static_cast<std::uint16_t>(typed ? ((word0 >> 16) & 0x7) : ((word0 >> 18) & 0x3F));
+        // MUBUF's opcode is eight bits at 18 (the table goes up to 135, and a
+        // six-bit mask silently turned every opcode from 64 into a different,
+        // valid-looking one); MTBUF's is three bits at 16 because its format
+        // fields start at 19.
+        opcode = static_cast<std::uint16_t>(typed ? ((word0 >> 16) & 0x7) : ((word0 >> 18) & 0xFF));
     }
     else if (((word0 >> 26) & 0x3F) == 0x36)
     {
