@@ -268,6 +268,23 @@ Each phase ends with something executable, not with a table entry.
    Limitation: exactly one primitive, position only, and the declared sizes are
    pipeline state from `--mesh` and `LiftOptions` because an NGG program does
    not encode them.
+10. **Comparison sampling (blocked on the driver).** `image_sample_c` is decoded
+   and refused by name. Lifting it needs a comparison sampler, and the model is
+   laid out for one: the test ABI keeps plain samplers at binding 16 and a
+   comparison bank at 24, the depth surface at binding 9, and the IL image access
+   carries a sample mode whose 4 means "compare the texel against this depth
+   reference". Three configurations were built and each one faulted the driver
+   (0xC0000005, before a word reached stdout) when the shader executed the
+   compare: a linear D32 image filled from the host, an optimal-tiling D32 image
+   cleared on the device, and the same with the surface in
+   `DEPTH_STENCIL_READ_ONLY_OPTIMAL` rather than `GENERAL`. The plain sampled
+   fixtures keep working with those descriptors present, so the fault is the
+   compare sample itself, not the layout of the set. The harness changes and the
+   IL/emitter lowering were reverted rather than shipped unverified; the
+   reference implementation of the pieces is in this item, and the next attempt
+   should start from a hand-written compare-sample module (one `OpImageSampleDrefExplicitLod`
+   on a known depth image) to decide whether the fault is in this pipeline's
+   module or in the driver's Dref path at all.
 9. **Buffer atomics (done).** The integer buffer atomics (add, sub, signed and
    unsigned min/max, and/or/xor, exchange, compare-exchange, increment and
    decrement, at 32 and 64 bits) lift to one IL intrinsic, `device.atomic`,
