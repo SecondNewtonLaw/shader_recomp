@@ -437,6 +437,14 @@ public:
                 return std::unexpected(u32.error());
             m_devicePtrU32 = NewId();
             Op(OpTypePointer, {m_devicePtrU32, 5349 /* PhysicalStorageBuffer */, *u32});
+            if (m_module.types.FindFloat(IL::FloatFormat::F32) != IL::InvalidType)
+            {
+                const auto f32 = EmitType(m_module.types.FindFloat(IL::FloatFormat::F32));
+                if (!f32)
+                    return std::unexpected(f32.error());
+                m_devicePtrF32 = NewId();
+                Op(OpTypePointer, {m_devicePtrF32, 5349 /* PhysicalStorageBuffer */, *f32});
+            }
             if (m_module.types.FindInt(64, false) != IL::InvalidType)
             {
                 const auto u64 = EmitType(m_module.types.FindInt(64, false));
@@ -1588,6 +1596,35 @@ private:
         {
             Op(OpCapability, {5347}); // PhysicalStorageBufferAddresses
             m_useDeviceMemory = true;
+        }
+        // A float atomic needs the float-atomic family: min and max come from
+        // SPV_EXT_shader_atomic_float and nothing else in the module uses it.
+        bool floatAtomic = false;
+        for (const IL::Function& function : m_module.functions)
+        {
+            for (const IL::Block& block : function.blocks)
+            {
+                for (const IL::Instruction& instruction : block.body)
+                {
+                    if (instruction.op != IL::Op::Intrinsic ||
+                        instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::DeviceAtomic) ||
+                        instruction.payload == IL::NoPayload)
+                        continue;
+                    const auto* atomic =
+                        std::get_if<IL::DeviceAtomicDesc>(&m_module.payloads.Get(instruction.payload));
+                    if (atomic != nullptr &&
+                        (atomic->kind == IL::DeviceAtomicKind::MinFloat ||
+                         atomic->kind == IL::DeviceAtomicKind::MaxFloat))
+                        floatAtomic = true;
+                }
+            }
+        }
+        if (floatAtomic)
+        {
+            // The min/max float atomics come from the "min_max" SPIR-V
+            // extension, not from the add one.
+            Op(OpCapability, {5612}); // AtomicFloat32MinMaxEXT
+            EmitExtension("SPV_EXT_shader_atomic_float_min_max");
         }
         if (m_useGlsl)
         {
@@ -3787,12 +3824,26 @@ private:
             case IL::DeviceAtomicKind::Decrement:
                 opcode = 233; // OpAtomicIDecrement
                 break;
+            case IL::DeviceAtomicKind::MinFloat:
+                opcode = 5614; // OpAtomicFMinEXT
+                break;
+            case IL::DeviceAtomicKind::MaxFloat:
+                opcode = 5615; // OpAtomicFMaxEXT
+                break;
             }
             if (opcode == 0)
                 return std::unexpected(
                     EmitError("SR-SPV-121", "unmodelled device atomic operation", instruction.sourcePc));
 
-            const auto resultType = EmitType(m_module.types.FindInt(payload->bits, false));
+            // A float atomic carries float bits: the IL value is the same u32
+            // register, so the operand and the result are bitcast around the
+            // atomic itself.
+            const bool floatOp = payload->kind == IL::DeviceAtomicKind::MinFloat ||
+                                 payload->kind == IL::DeviceAtomicKind::MaxFloat;
+            const IL::TypeId intType =
+                m_module.types.FindInt(floatOp ? 32 : payload->bits, false);
+            const auto resultType = EmitType(
+                floatOp ? m_module.types.FindFloat(IL::FloatFormat::F32) : intType);
             if (!resultType)
                 return std::unexpected(resultType.error());
             const auto scope = U32Constant(1);   // Device
@@ -3802,8 +3853,10 @@ private:
             if (!semantics)
                 return std::unexpected(semantics.error());
 
+            const std::uint32_t atomicPointerType =
+                floatOp && m_devicePtrF32 != 0 ? m_devicePtrF32 : pointerType;
             const std::uint32_t pointer = NewId();
-            Op(OpConvertUToPtr, {pointerType, pointer, *address});
+            Op(OpConvertUToPtr, {atomicPointerType, pointer, *address});
 
             const bool hasResult = !instruction.results.empty();
             IL::ValueId resultValue = IL::InvalidValue;
@@ -3823,7 +3876,10 @@ private:
             // OpAtomic* operands are (type, result, pointer, scope, semantics,
             // ...), and a compare-exchange carries a second semantics operand
             // for the case where the comparison fails.
-            std::vector<std::uint32_t> operands = {*resultType, resultId, pointer, *scope, *semantics};
+            // A float atomic writes to a temporary, which is bitcast into the
+            // destination afterwards.
+            const std::uint32_t atomicResultId = floatOp ? NewId() : resultId;
+            std::vector<std::uint32_t> operands = {*resultType, atomicResultId, pointer, *scope, *semantics};
             if (payload->kind == IL::DeviceAtomicKind::CompareExchange)
                 operands.push_back(*semantics);
             const bool takesValue = payload->kind != IL::DeviceAtomicKind::Increment &&
@@ -3834,7 +3890,16 @@ private:
                 if (!value)
                     return std::unexpected(
                         EmitError("SR-SPV-122", "invalid atomic value", instruction.sourcePc));
-                operands.push_back(*value);
+                if (floatOp)
+                {
+                    const std::uint32_t asFloat = NewId();
+                    Op(OpBitcast, {*resultType, asFloat, *value});
+                    operands.push_back(asFloat);
+                }
+                else
+                {
+                    operands.push_back(*value);
+                }
                 if (payload->hasComparator)
                 {
                     const auto comparator = ValueId(function, instruction.operands[2]);
@@ -3847,6 +3912,13 @@ private:
             Op(opcode, operands);
             if (hasResult)
             {
+                if (floatOp)
+                {
+                    const auto intResultType = EmitType(intType);
+                    if (!intResultType)
+                        return std::unexpected(intResultType.error());
+                    Op(OpBitcast, {*intResultType, resultId, atomicResultId});
+                }
                 m_valueIds[resultValue] = resultId;
                 if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
                     Op(OpStore, {m_spillVars[resultValue], resultId});
@@ -4615,6 +4687,7 @@ private:
     std::uint32_t m_waveScope = 0;
     bool m_useDeviceMemory = false;
     std::uint32_t m_devicePtrU32 = 0;
+    std::uint32_t m_devicePtrF32 = 0;
     std::uint32_t m_devicePtrU64 = 0;
     bool m_usePushConstants = false;
     std::uint32_t m_pushVar = 0;

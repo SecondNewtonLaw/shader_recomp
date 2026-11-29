@@ -102,6 +102,7 @@ foreach ($case in $cases) {
         "meshnggalloc" = @("--test-abi", "--mesh", "--gs-output-registers", "2")
         "divfix" = @("--test-abi")
         "mubufatomicops" = @("--test-abi", "--user-data-push", "5")
+        "fatomicops" = @("--test-abi", "--user-data-push", "5")
         "scalarcmpk" = @("--test-abi")
         "vop1misc" = @("--test-abi")
         "vop2misc" = @("--test-abi")

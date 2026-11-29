@@ -146,9 +146,37 @@ int main(int argc, char** argv)
     if (device.shaderInfo)
         enabledExtensions.push_back(VK_AMD_SHADER_INFO_EXTENSION_NAME);
 
+    // A module that uses float atomics needs the feature enabled to create its
+    // pipeline, even though the probe only compiles it.
+    std::uint32_t extensionCount = 0;
+    vkEnumerateDeviceExtensionProperties(device.physical, nullptr, &extensionCount, nullptr);
+    std::vector<VkExtensionProperties> extensions(extensionCount);
+    vkEnumerateDeviceExtensionProperties(device.physical, nullptr, &extensionCount, extensions.data());
+    bool atomicFloatMinMax = false;
+    for (const VkExtensionProperties& entry : extensions)
+    {
+        if (std::strcmp(entry.extensionName, VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME) == 0)
+            atomicFloatMinMax = true;
+    }
+
+    VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT supportedAtomicFloat2{};
+    supportedAtomicFloat2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT;
+    VkPhysicalDeviceFeatures2 queried{};
+    queried.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    queried.pNext = &supportedAtomicFloat2;
+    vkGetPhysicalDeviceFeatures2(device.physical, &queried);
+    atomicFloatMinMax = atomicFloatMinMax && supportedAtomicFloat2.shaderBufferFloat32AtomicMinMax == VK_TRUE;
+
+    VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT atomicFloatFeatures{};
+    atomicFloatFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT;
+    atomicFloatFeatures.shaderBufferFloat32AtomicMinMax = atomicFloatMinMax ? VK_TRUE : VK_FALSE;
+    if (atomicFloatMinMax)
+        enabledExtensions.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME);
+
     VkPhysicalDeviceFeatures features{};
     VkDeviceCreateInfo deviceInfo{};
     deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    deviceInfo.pNext = atomicFloatMinMax ? &atomicFloatFeatures : nullptr;
     deviceInfo.queueCreateInfoCount = 1;
     deviceInfo.pQueueCreateInfos = &queueInfo;
     deviceInfo.enabledExtensionCount = static_cast<std::uint32_t>(enabledExtensions.size());

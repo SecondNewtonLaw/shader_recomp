@@ -70,6 +70,29 @@ for ($i = 0; $i -lt $expected.Count; ++$i) {
     }
 }
 
+# Float buffer atomics: every lane offers float(lane+1), so fmax over a word
+# seeded to 0.0 must end at 32.0 and fmin over a word seeded to 1000.0 at 1.0,
+# whatever order the lanes win in.
+$floatFixture = Join-Path $root "tests/corpus/gfx1030/fatomicops.hsaco"
+$floatTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_fatomicops.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 5 --spirv $floatTranslated $floatFixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the float atomic fixture did not translate"
+    exit 1
+}
+$floatSeed = (@(0) + @(1148846080) + (@(0) * 6)) -join ','
+$floatRun = & $vkrun $floatTranslated 2 --vsharp 0 --init $floatSeed 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the float atomic fixture did not run: $floatRun"
+    exit 1
+}
+$floatWords = @((($floatRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($floatWords.Count -lt 2 -or $floatWords[0] -ne "1107296256" -or $floatWords[1] -ne "1065353216") {
+    Write-Host "FAIL: expected fmax 32.0 then fmin 1.0 (1107296256 1065353216), got '$($floatWords -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: the float buffer atomics left 32.0 where every lane offered its maximum and 1.0 where they offered their minimum"
 Write-Host "PASS: the driver's physical-pointer atomic adds and returns correctly (15 10)"
 Write-Host "PASS: the translated shader atomically added per lane, summed 32 contended adds"
 Write-Host "      (105, 5 x31, 1032) and returned the values it replaced (100 at dword 64)"

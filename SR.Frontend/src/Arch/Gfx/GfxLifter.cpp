@@ -4494,6 +4494,10 @@ private:
             return BufferAtomicShape{IL::DeviceAtomicKind::Decrement, 32};
         case Op::BufferAtomicDecU64:
             return BufferAtomicShape{IL::DeviceAtomicKind::Decrement, 64};
+        case Op::BufferAtomicMinNumF32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MinFloat, 32};
+        case Op::BufferAtomicMaxNumF32:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MaxFloat, 32};
         default:
             return std::nullopt;
         }

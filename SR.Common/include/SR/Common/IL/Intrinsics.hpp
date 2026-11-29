@@ -195,6 +195,10 @@ enum class DeviceAtomicKind : std::uint8_t
     MinI,
     MaxU,
     MaxI,
+    // A float operation: the value and the result are 32-bit float bits, so an
+    // emitter can pick the float atomic instead of the integer one.
+    MinFloat,
+    MaxFloat,
     And,
     Or,
     Xor,

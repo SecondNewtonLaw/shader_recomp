@@ -72,8 +72,15 @@ Device CreateDevice(VkInstance instance)
             supported13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
             VkPhysicalDeviceMeshShaderFeaturesEXT supportedMesh{};
             supportedMesh.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+            VkPhysicalDeviceShaderAtomicFloatFeaturesEXT supportedAtomicFloat{};
+            supportedAtomicFloat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT;
+            VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT supportedAtomicFloat2{};
+            supportedAtomicFloat2.sType =
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT;
+            supportedAtomicFloat.pNext = &supportedAtomicFloat2;
             supported.pNext = &supported13;
             supported13.pNext = &supportedMesh;
+            supportedMesh.pNext = &supportedAtomicFloat;
 
             VkPhysicalDeviceFeatures2 queried{};
             queried.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -85,11 +92,24 @@ Device CreateDevice(VkInstance instance)
             std::vector<VkExtensionProperties> extensions(extensionCount);
             vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, extensions.data());
             bool meshExtension = false;
+            bool atomicFloatExtension = false;
+            bool atomicFloat2Extension = false;
             for (const VkExtensionProperties& entry : extensions)
             {
                 if (std::strcmp(entry.extensionName, VK_EXT_MESH_SHADER_EXTENSION_NAME) == 0)
                     meshExtension = true;
+                if (std::strcmp(entry.extensionName, VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME) == 0)
+                    atomicFloatExtension = true;
+                if (std::strcmp(entry.extensionName, VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME) == 0)
+                    atomicFloat2Extension = true;
             }
+            // The float atomics the buffer path emits need this feature; a device
+            // without it cannot run those modules.
+            const bool atomicFloat =
+                atomicFloatExtension && supportedAtomicFloat.shaderBufferFloat32Atomics == VK_TRUE;
+            // Min/max float atomics are the "float2" extension's feature.
+            const bool atomicFloatMinMax =
+                atomicFloat2Extension && supportedAtomicFloat2.shaderBufferFloat32AtomicMinMax == VK_TRUE;
             const bool mesh = meshExtension && supportedMesh.meshShader == VK_TRUE &&
                               supported13.dynamicRendering == VK_TRUE;
 
@@ -102,21 +122,33 @@ Device CreateDevice(VkInstance instance)
             VkPhysicalDeviceMeshShaderFeaturesEXT featuresMesh{};
             featuresMesh.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
             featuresMesh.meshShader = mesh ? VK_TRUE : VK_FALSE;
+            VkPhysicalDeviceShaderAtomicFloatFeaturesEXT featuresAtomicFloat{};
+            featuresAtomicFloat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT;
+            featuresAtomicFloat.shaderBufferFloat32Atomics = atomicFloat ? VK_TRUE : VK_FALSE;
+            VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT featuresAtomicFloat2{};
+            featuresAtomicFloat2.sType =
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT;
+            featuresAtomicFloat2.shaderBufferFloat32AtomicMinMax = atomicFloatMinMax ? VK_TRUE : VK_FALSE;
+            featuresAtomicFloat.pNext = &featuresAtomicFloat2;
             features12.pNext = &features13;
             features13.pNext = &featuresMesh;
+            featuresMesh.pNext = &featuresAtomicFloat;
 
-            const char* enabledExtensions[] = {VK_EXT_MESH_SHADER_EXTENSION_NAME};
+            std::vector<const char*> enabledExtensions;
+            if (mesh)
+                enabledExtensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
+            if (atomicFloat)
+                enabledExtensions.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
+            if (atomicFloatMinMax)
+                enabledExtensions.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME);
 
             VkDeviceCreateInfo deviceInfo{};
             deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
             deviceInfo.pNext = &features12;
             deviceInfo.queueCreateInfoCount = 1;
             deviceInfo.pQueueCreateInfos = &queueInfo;
-            if (mesh)
-            {
-                deviceInfo.enabledExtensionCount = 1;
-                deviceInfo.ppEnabledExtensionNames = enabledExtensions;
-            }
+            deviceInfo.enabledExtensionCount = static_cast<std::uint32_t>(enabledExtensions.size());
+            deviceInfo.ppEnabledExtensionNames = enabledExtensions.empty() ? nullptr : enabledExtensions.data();
 
             Device device;
             device.physical = physical;

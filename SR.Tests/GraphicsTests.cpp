@@ -1844,6 +1844,78 @@ TEST_CASE("the flat table carries the byte, short, run and d16 forms", "[gfx][bu
 #endif
 }
 
+TEST_CASE("float buffer atomics compare and replace", "[gfx][buffers]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("fatomicops.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the float atomic fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(5, 0u);
+    options.userDataFromPush = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // The atomics are float operations on the same 32-bit words.
+    std::size_t floats = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::DeviceAtomic))
+                    continue;
+                const SR::IL::Payload& payload = module->payloads.Get(instruction.payload);
+                const auto* atomic = std::get_if<SR::IL::DeviceAtomicDesc>(&payload);
+                REQUIRE(atomic != nullptr);
+                if (atomic->kind == SR::IL::DeviceAtomicKind::MinFloat ||
+                    atomic->kind == SR::IL::DeviceAtomicKind::MaxFloat)
+                    ++floats;
+            }
+        }
+    }
+    REQUIRE(floats == 2u);
+
+    // One lane in the model: fmax(0.0, 1.0) = 1.0 and fmin(1000.0, 1.0) = 1.0.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.deviceMemory[0] = 0;
+    executionOptions.deviceMemory[4] = 0x447A0000u;
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    REQUIRE(execution->device.at(0) == 0x3F800000u);
+    REQUIRE(execution->device.at(4) == 0x3F800000u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("buffer atomics return the value they replaced", "[gfx][buffers]")
 {
 #if !defined(SR_CORPUS_ROOT)
@@ -1953,7 +2025,7 @@ TEST_CASE("a decoded but unmodelled buffer access is refused by name", "[gfx][bu
     // The diagnostic names the operation and carries its pc, so a new decode
     // can never be silently lifted as the wrong access shape.
     INFO(SR::ToString(module.error()));
-    REQUIRE(module.error().message.find("buffer_atomic_min_num_f32") != std::string::npos);
+    REQUIRE(module.error().message.find("buffer_load_format_x") != std::string::npos);
 #endif
 }
 

@@ -690,6 +690,23 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                     case DeviceAtomicKind::Sub:
                         next = old - value;
                         break;
+                    case DeviceAtomicKind::MinFloat:
+                    {
+                        // Float atomics carry 32-bit float bits in the same word.
+                        const float left = std::bit_cast<float>(static_cast<std::uint32_t>(old));
+                        const float right = std::bit_cast<float>(static_cast<std::uint32_t>(value));
+                        const float chosen = std::isnan(right) ? left : (std::isnan(left) ? right : std::fmin(left, right));
+                        next = static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(chosen));
+                        break;
+                    }
+                    case DeviceAtomicKind::MaxFloat:
+                    {
+                        const float left = std::bit_cast<float>(static_cast<std::uint32_t>(old));
+                        const float right = std::bit_cast<float>(static_cast<std::uint32_t>(value));
+                        const float chosen = std::isnan(right) ? left : (std::isnan(left) ? right : std::fmax(left, right));
+                        next = static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(chosen));
+                        break;
+                    }
                     case DeviceAtomicKind::MinU:
                         next = std::min(old, value);
                         break;
