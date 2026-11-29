@@ -2585,3 +2585,24 @@ TEST_CASE("gfx1030 decodes the MUBUF d16 and atomic forms", "[gfx][decode][mubuf
     REQUIRE(ToString(Op::BufferLoadD16U8) == "buffer_load_d16_u8");
     REQUIRE(ToString(Op::BufferAtomicMinNumF64) == "buffer_atomic_min_num_f64");
 }
+
+TEST_CASE("gfx1030 decodes the sampling variants of the image table", "[gfx][decode][mimg]")
+{
+    using namespace SR::Frontend::Gfx;
+
+    // llvm-mc gfx1030:
+    //   image_sample_b     v[0:3], v[4:6], s[0:7], s[8:11] dmask:0xf dim:2d
+    //   image_gather4_c_l  v[0:3], v[4:7], s[0:7], s[8:11] dmask:0x1 dim:2d
+    //   image_load_pck     v[0:3], v[4:5], s[0:7]           dmask:0xf dim:2d
+    const auto check = [](std::array<std::uint32_t, 2> words, Op expected, const char* name) {
+        const auto decoded = Decode(words, Arch::Gfx103, 0);
+        REQUIRE(decoded.has_value());
+        REQUIRE(decoded->op == expected);
+        REQUIRE(ToString(decoded->op) == name);
+        REQUIRE(decoded->operandCount == 2u);
+    };
+
+    check({0xF0940F08u, 0x00400004u}, Op::ImageSampleB, "image_sample_b");
+    check({0xF1300108u, 0x00400004u}, Op::ImageGather4CL, "image_gather4_c_l");
+    check({0xF0080F08u, 0x00000004u}, Op::ImageLoadPck, "image_load_pck");
+}

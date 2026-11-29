@@ -997,6 +997,112 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Mimg, 36, Op::ImageSampleL, "image_sample_l", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
     Make(Encoding::Mimg, 64, Op::ImageGather4, "image_gather4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
     Make(Encoding::Mimg, 96, Op::ImageGetLod, "image_get_lod", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 2, Op::ImageLoadPck, "image_load_pck", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 3, Op::ImageLoadPckSgn, "image_load_pck_sgn", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 4, Op::ImageLoadMipPck, "image_load_mip_pck", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 5, Op::ImageLoadMipPckSgn, "image_load_mip_pck_sgn", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 9, Op::ImageStoreMip, "image_store_mip", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 10, Op::ImageStorePck, "image_store_pck", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 11, Op::ImageStoreMipPck, "image_store_mip_pck", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 29, Op::ImageAtomicFcmpswap, "image_atomic_fcmpswap", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 30, Op::ImageAtomicFmin, "image_atomic_fmin", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 31, Op::ImageAtomicFmax, "image_atomic_fmax", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 33, Op::ImageSampleCl, "image_sample_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 35, Op::ImageSampleDCl, "image_sample_d_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 37, Op::ImageSampleB, "image_sample_b", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 38, Op::ImageSampleBCl, "image_sample_b_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 39, Op::ImageSampleLz, "image_sample_lz", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 40, Op::ImageSampleC, "image_sample_c", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 41, Op::ImageSampleCCl, "image_sample_c_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 42, Op::ImageSampleCD, "image_sample_c_d", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 43, Op::ImageSampleCDCl, "image_sample_c_d_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 44, Op::ImageSampleCL, "image_sample_c_l", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 45, Op::ImageSampleCB, "image_sample_c_b", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 46, Op::ImageSampleCBCl, "image_sample_c_b_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 47, Op::ImageSampleCLz, "image_sample_c_lz", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 48, Op::ImageSampleO, "image_sample_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 49, Op::ImageSampleClO, "image_sample_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 50, Op::ImageSampleDO, "image_sample_d_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 51, Op::ImageSampleDClO, "image_sample_d_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 52, Op::ImageSampleLO, "image_sample_l_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 53, Op::ImageSampleBO, "image_sample_b_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 54, Op::ImageSampleBClO, "image_sample_b_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 55, Op::ImageSampleLzO, "image_sample_lz_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 56, Op::ImageSampleCO, "image_sample_c_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 57, Op::ImageSampleCClO, "image_sample_c_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 58, Op::ImageSampleCDO, "image_sample_c_d_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 59, Op::ImageSampleCDClO, "image_sample_c_d_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 60, Op::ImageSampleCLO, "image_sample_c_l_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 61, Op::ImageSampleCBO, "image_sample_c_b_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 62, Op::ImageSampleCBClO, "image_sample_c_b_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 63, Op::ImageSampleCLzO, "image_sample_c_lz_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 65, Op::ImageGather4Cl, "image_gather4_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 66, Op::ImageLoadBy2, "image_load_by2", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 67, Op::ImageLoadBy4, "image_load_by4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 68, Op::ImageGather4L, "image_gather4_l", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 69, Op::ImageGather4B, "image_gather4_b", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 70, Op::ImageGather4BCl, "image_gather4_b_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 71, Op::ImageGather4Lz, "image_gather4_lz", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 72, Op::ImageGather4C, "image_gather4_c", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 73, Op::ImageGather4CCl, "image_gather4_c_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 74, Op::ImageLoadMipBy2, "image_load_mip_by2", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 75, Op::ImageLoadMipBy4, "image_load_mip_by4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 76, Op::ImageGather4CL, "image_gather4_c_l", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 77, Op::ImageGather4CB, "image_gather4_c_b", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 78, Op::ImageGather4CBCl, "image_gather4_c_b_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 79, Op::ImageGather4CLz, "image_gather4_c_lz", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 80, Op::ImageGather4O, "image_gather4_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 81, Op::ImageGather4ClO, "image_gather4_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 82, Op::ImageStoreBy2, "image_store_by2", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 83, Op::ImageStoreBy4, "image_store_by4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 84, Op::ImageGather4LO, "image_gather4_l_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 85, Op::ImageGather4BO, "image_gather4_b_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 86, Op::ImageGather4BClO, "image_gather4_b_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 87, Op::ImageGather4LzO, "image_gather4_lz_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 88, Op::ImageGather4CO, "image_gather4_c_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 89, Op::ImageGather4CClO, "image_gather4_c_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 90, Op::ImageStoreMipBy2, "image_store_mip_by2", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 91, Op::ImageStoreMipBy4, "image_store_mip_by4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 92, Op::ImageGather4CLO, "image_gather4_c_l_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 93, Op::ImageGather4CBO, "image_gather4_c_b_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 94, Op::ImageGather4CBClO, "image_gather4_c_b_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 95, Op::ImageGather4CLzO, "image_gather4_c_lz_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 97, Op::ImageGather4h, "image_gather4h", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 98, Op::ImageGather4hPck, "image_gather4h_pck", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 99, Op::ImageGather8hPck, "image_gather8h_pck", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 104, Op::ImageSampleCd, "image_sample_cd", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 105, Op::ImageSampleCdCl, "image_sample_cd_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 106, Op::ImageSampleCCd, "image_sample_c_cd", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 107, Op::ImageSampleCCdCl, "image_sample_c_cd_cl", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 108, Op::ImageSampleCdO, "image_sample_cd_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 109, Op::ImageSampleCdClO, "image_sample_cd_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 110, Op::ImageSampleCCdO, "image_sample_c_cd_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 111, Op::ImageSampleCCdClO, "image_sample_c_cd_cl_o", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 112, Op::ImageLoadPck2, "image_load_pck2", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 113, Op::ImageLoadPck4, "image_load_pck4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 115, Op::ImageLoadMipPck2, "image_load_mip_pck2", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 116, Op::ImageLoadMipPck4, "image_load_mip_pck4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 118, Op::ImageStorePck2, "image_store_pck2", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 119, Op::ImageStorePck4, "image_store_pck4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 121, Op::ImageStoreMipPck2, "image_store_mip_pck2", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 122, Op::ImageStoreMipPck4, "image_store_mip_pck4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 128, Op::ImageMsaaLoad, "image_msaa_load", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 162, Op::ImageSampleDG16, "image_sample_d_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 163, Op::ImageSampleDClG16, "image_sample_d_cl_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 170, Op::ImageSampleCDG16, "image_sample_c_d_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 171, Op::ImageSampleCDClG16, "image_sample_c_d_cl_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 178, Op::ImageSampleDOG16, "image_sample_d_o_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 179, Op::ImageSampleDClOG16, "image_sample_d_cl_o_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 186, Op::ImageSampleCDOG16, "image_sample_c_d_o_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 187, Op::ImageSampleCDClOG16, "image_sample_c_d_cl_o_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 232, Op::ImageSampleCdG16, "image_sample_cd_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 233, Op::ImageSampleCdClG16, "image_sample_cd_cl_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 234, Op::ImageSampleCCdG16, "image_sample_c_cd_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 235, Op::ImageSampleCCdClG16, "image_sample_c_cd_cl_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 236, Op::ImageSampleCdOG16, "image_sample_cd_o_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 237, Op::ImageSampleCdClOG16, "image_sample_cd_cl_o_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 238, Op::ImageSampleCCdOG16, "image_sample_c_cd_o_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
+    Make(Encoding::Mimg, 239, Op::ImageSampleCCdClOG16, "image_sample_c_cd_cl_o_g16", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
     // MTBUF: typed buffers. The opcode is three bits at 16..18; the format
     // fields follow at 19..25, so these eight forms are the whole family.
     Make(Encoding::Mtbuf, 0, Op::TbufferLoadFormatX, "tbuffer_load_format_x",
@@ -3140,6 +3246,218 @@ std::string_view ToString(Op op) noexcept
         return "image_gather4";
     case Op::ImageGetLod:
         return "image_get_lod";
+    case Op::ImageLoadPck:
+        return "image_load_pck";
+    case Op::ImageLoadPckSgn:
+        return "image_load_pck_sgn";
+    case Op::ImageLoadMipPck:
+        return "image_load_mip_pck";
+    case Op::ImageLoadMipPckSgn:
+        return "image_load_mip_pck_sgn";
+    case Op::ImageStoreMip:
+        return "image_store_mip";
+    case Op::ImageStorePck:
+        return "image_store_pck";
+    case Op::ImageStoreMipPck:
+        return "image_store_mip_pck";
+    case Op::ImageAtomicFcmpswap:
+        return "image_atomic_fcmpswap";
+    case Op::ImageAtomicFmin:
+        return "image_atomic_fmin";
+    case Op::ImageAtomicFmax:
+        return "image_atomic_fmax";
+    case Op::ImageSampleCl:
+        return "image_sample_cl";
+    case Op::ImageSampleDCl:
+        return "image_sample_d_cl";
+    case Op::ImageSampleB:
+        return "image_sample_b";
+    case Op::ImageSampleBCl:
+        return "image_sample_b_cl";
+    case Op::ImageSampleLz:
+        return "image_sample_lz";
+    case Op::ImageSampleC:
+        return "image_sample_c";
+    case Op::ImageSampleCCl:
+        return "image_sample_c_cl";
+    case Op::ImageSampleCD:
+        return "image_sample_c_d";
+    case Op::ImageSampleCDCl:
+        return "image_sample_c_d_cl";
+    case Op::ImageSampleCL:
+        return "image_sample_c_l";
+    case Op::ImageSampleCB:
+        return "image_sample_c_b";
+    case Op::ImageSampleCBCl:
+        return "image_sample_c_b_cl";
+    case Op::ImageSampleCLz:
+        return "image_sample_c_lz";
+    case Op::ImageSampleO:
+        return "image_sample_o";
+    case Op::ImageSampleClO:
+        return "image_sample_cl_o";
+    case Op::ImageSampleDO:
+        return "image_sample_d_o";
+    case Op::ImageSampleDClO:
+        return "image_sample_d_cl_o";
+    case Op::ImageSampleLO:
+        return "image_sample_l_o";
+    case Op::ImageSampleBO:
+        return "image_sample_b_o";
+    case Op::ImageSampleBClO:
+        return "image_sample_b_cl_o";
+    case Op::ImageSampleLzO:
+        return "image_sample_lz_o";
+    case Op::ImageSampleCO:
+        return "image_sample_c_o";
+    case Op::ImageSampleCClO:
+        return "image_sample_c_cl_o";
+    case Op::ImageSampleCDO:
+        return "image_sample_c_d_o";
+    case Op::ImageSampleCDClO:
+        return "image_sample_c_d_cl_o";
+    case Op::ImageSampleCLO:
+        return "image_sample_c_l_o";
+    case Op::ImageSampleCBO:
+        return "image_sample_c_b_o";
+    case Op::ImageSampleCBClO:
+        return "image_sample_c_b_cl_o";
+    case Op::ImageSampleCLzO:
+        return "image_sample_c_lz_o";
+    case Op::ImageGather4Cl:
+        return "image_gather4_cl";
+    case Op::ImageLoadBy2:
+        return "image_load_by2";
+    case Op::ImageLoadBy4:
+        return "image_load_by4";
+    case Op::ImageGather4L:
+        return "image_gather4_l";
+    case Op::ImageGather4B:
+        return "image_gather4_b";
+    case Op::ImageGather4BCl:
+        return "image_gather4_b_cl";
+    case Op::ImageGather4Lz:
+        return "image_gather4_lz";
+    case Op::ImageGather4C:
+        return "image_gather4_c";
+    case Op::ImageGather4CCl:
+        return "image_gather4_c_cl";
+    case Op::ImageLoadMipBy2:
+        return "image_load_mip_by2";
+    case Op::ImageLoadMipBy4:
+        return "image_load_mip_by4";
+    case Op::ImageGather4CL:
+        return "image_gather4_c_l";
+    case Op::ImageGather4CB:
+        return "image_gather4_c_b";
+    case Op::ImageGather4CBCl:
+        return "image_gather4_c_b_cl";
+    case Op::ImageGather4CLz:
+        return "image_gather4_c_lz";
+    case Op::ImageGather4O:
+        return "image_gather4_o";
+    case Op::ImageGather4ClO:
+        return "image_gather4_cl_o";
+    case Op::ImageStoreBy2:
+        return "image_store_by2";
+    case Op::ImageStoreBy4:
+        return "image_store_by4";
+    case Op::ImageGather4LO:
+        return "image_gather4_l_o";
+    case Op::ImageGather4BO:
+        return "image_gather4_b_o";
+    case Op::ImageGather4BClO:
+        return "image_gather4_b_cl_o";
+    case Op::ImageGather4LzO:
+        return "image_gather4_lz_o";
+    case Op::ImageGather4CO:
+        return "image_gather4_c_o";
+    case Op::ImageGather4CClO:
+        return "image_gather4_c_cl_o";
+    case Op::ImageStoreMipBy2:
+        return "image_store_mip_by2";
+    case Op::ImageStoreMipBy4:
+        return "image_store_mip_by4";
+    case Op::ImageGather4CLO:
+        return "image_gather4_c_l_o";
+    case Op::ImageGather4CBO:
+        return "image_gather4_c_b_o";
+    case Op::ImageGather4CBClO:
+        return "image_gather4_c_b_cl_o";
+    case Op::ImageGather4CLzO:
+        return "image_gather4_c_lz_o";
+    case Op::ImageGather4h:
+        return "image_gather4h";
+    case Op::ImageGather4hPck:
+        return "image_gather4h_pck";
+    case Op::ImageGather8hPck:
+        return "image_gather8h_pck";
+    case Op::ImageSampleCd:
+        return "image_sample_cd";
+    case Op::ImageSampleCdCl:
+        return "image_sample_cd_cl";
+    case Op::ImageSampleCCd:
+        return "image_sample_c_cd";
+    case Op::ImageSampleCCdCl:
+        return "image_sample_c_cd_cl";
+    case Op::ImageSampleCdO:
+        return "image_sample_cd_o";
+    case Op::ImageSampleCdClO:
+        return "image_sample_cd_cl_o";
+    case Op::ImageSampleCCdO:
+        return "image_sample_c_cd_o";
+    case Op::ImageSampleCCdClO:
+        return "image_sample_c_cd_cl_o";
+    case Op::ImageLoadPck2:
+        return "image_load_pck2";
+    case Op::ImageLoadPck4:
+        return "image_load_pck4";
+    case Op::ImageLoadMipPck2:
+        return "image_load_mip_pck2";
+    case Op::ImageLoadMipPck4:
+        return "image_load_mip_pck4";
+    case Op::ImageStorePck2:
+        return "image_store_pck2";
+    case Op::ImageStorePck4:
+        return "image_store_pck4";
+    case Op::ImageStoreMipPck2:
+        return "image_store_mip_pck2";
+    case Op::ImageStoreMipPck4:
+        return "image_store_mip_pck4";
+    case Op::ImageMsaaLoad:
+        return "image_msaa_load";
+    case Op::ImageSampleDG16:
+        return "image_sample_d_g16";
+    case Op::ImageSampleDClG16:
+        return "image_sample_d_cl_g16";
+    case Op::ImageSampleCDG16:
+        return "image_sample_c_d_g16";
+    case Op::ImageSampleCDClG16:
+        return "image_sample_c_d_cl_g16";
+    case Op::ImageSampleDOG16:
+        return "image_sample_d_o_g16";
+    case Op::ImageSampleDClOG16:
+        return "image_sample_d_cl_o_g16";
+    case Op::ImageSampleCDOG16:
+        return "image_sample_c_d_o_g16";
+    case Op::ImageSampleCDClOG16:
+        return "image_sample_c_d_cl_o_g16";
+    case Op::ImageSampleCdG16:
+        return "image_sample_cd_g16";
+    case Op::ImageSampleCdClG16:
+        return "image_sample_cd_cl_g16";
+    case Op::ImageSampleCCdG16:
+        return "image_sample_c_cd_g16";
+    case Op::ImageSampleCCdClG16:
+        return "image_sample_c_cd_cl_g16";
+    case Op::ImageSampleCdOG16:
+        return "image_sample_cd_o_g16";
+    case Op::ImageSampleCdClOG16:
+        return "image_sample_cd_cl_o_g16";
+    case Op::ImageSampleCCdOG16:
+        return "image_sample_c_cd_o_g16";
+    case Op::ImageSampleCCdClOG16:
+        return "image_sample_c_cd_cl_o_g16";
     case Op::FlatLoadU8:
         return "flat_load_u8";
     case Op::BufferLoadFormatX:

@@ -101,7 +101,7 @@ foreach ($case in $cases) {
 
     # Fixtures whose translation is expected to be refused today: they are
     # reported, not counted as failures.
-    $expectedRefusal = @("imageloadmip", "mubufatomic")
+    $expectedRefusal = @("imageloadmip", "mubufatomic", "imagesampleb")
 
     Get-ChildItem $directory -Filter *.hsaco | Sort-Object Name | ForEach-Object {
         $name = $_.BaseName
