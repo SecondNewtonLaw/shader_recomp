@@ -450,6 +450,16 @@ private:
             return ReadVgpr(operand.value, pc);
         case OperandKind::Literal:
             return m_builder.ConstantU32(operand.value);
+        case OperandKind::Sdst:
+            // A compare-with-immediate form reads its register from the SOPK
+            // destination field.
+            if (operand.value >= 256)
+                return std::unexpected(LiftError("SR-GFX-LIFT-084", "SGPR index out of range", pc));
+            return ReadSgpr(operand.value, pc);
+        case OperandKind::Simm16:
+            // A 16-bit immediate; ReadSigned sign-extends it for the signed
+            // compares, and the unsigned ones compare the zero-extended value.
+            return m_builder.ConstantU32(operand.value & 0xFFFFu);
         case OperandKind::Ssrc:
         case OperandKind::Src:
             if (operand.isInline)
@@ -511,7 +521,31 @@ private:
         const auto value = ReadValue(operand, pc);
         if (!value)
             return value;
-        return Bitcast(m_module.types.I32(), *value);
+        IL::ValueId bits = *value;
+        if (operand.kind == OperandKind::Simm16)
+        {
+            // -1 is 0xFFFF in the instruction; a signed compare needs the
+            // sign-extended 32-bit value.
+            const IL::ValueId lifted = m_builder.Emit(m_module.types.U32(),
+                                                      IL::Op::Binary,
+                                                      static_cast<std::uint16_t>(IL::BinaryOp::Shl),
+                                                      {bits, m_builder.ConstantU32(16)},
+                                                      {},
+                                                      IL::NoPayload,
+                                                      pc,
+                                                      0,
+                                                      true);
+            bits = m_builder.Emit(m_module.types.U32(),
+                                  IL::Op::Binary,
+                                  static_cast<std::uint16_t>(IL::BinaryOp::AShr),
+                                  {lifted, m_builder.ConstantU32(16)},
+                                  {},
+                                  IL::NoPayload,
+                                  pc,
+                                  0,
+                                  true);
+        }
+        return Bitcast(m_module.types.I32(), bits);
     }
 
     // VOP3 attaches abs/neg to each of the first three sources, bit 0 for
@@ -6915,7 +6949,10 @@ private:
     {
         const bool isSigned = instruction.op == Op::S_CmpEqI32 || instruction.op == Op::S_CmpLgI32 ||
                               instruction.op == Op::S_CmpLtI32 || instruction.op == Op::S_CmpLeI32 ||
-                              instruction.op == Op::S_CmpGtI32 || instruction.op == Op::S_CmpGeI32;
+                              instruction.op == Op::S_CmpGtI32 || instruction.op == Op::S_CmpGeI32 ||
+                              instruction.op == Op::S_CmpkEqI32 || instruction.op == Op::S_CmpkLgI32 ||
+                              instruction.op == Op::S_CmpkLtI32 || instruction.op == Op::S_CmpkLeI32 ||
+                              instruction.op == Op::S_CmpkGtI32 || instruction.op == Op::S_CmpkGeI32;
 
         const auto left = isSigned ? ReadSigned(instruction.operands[0], instruction.pc)
                                    : ReadBits(instruction.operands[0], instruction.pc);
@@ -6930,35 +6967,47 @@ private:
         switch (instruction.op)
         {
         case Op::S_CmpEqI32:
+        case Op::S_CmpkEqI32:
         case Op::S_CmpEqU32:
+        case Op::S_CmpkEqU32:
             op = IL::CompareOp::IEq;
             break;
         case Op::S_CmpLgI32:
+        case Op::S_CmpkLgI32:
         case Op::S_CmpLgU32:
+        case Op::S_CmpkLgU32:
             op = IL::CompareOp::INe;
             break;
         case Op::S_CmpLtI32:
+        case Op::S_CmpkLtI32:
             op = IL::CompareOp::ILt;
             break;
         case Op::S_CmpLeI32:
+        case Op::S_CmpkLeI32:
             op = IL::CompareOp::ILe;
             break;
         case Op::S_CmpGtI32:
+        case Op::S_CmpkGtI32:
             op = IL::CompareOp::IGt;
             break;
         case Op::S_CmpGeI32:
+        case Op::S_CmpkGeI32:
             op = IL::CompareOp::IGe;
             break;
         case Op::S_CmpLtU32:
+        case Op::S_CmpkLtU32:
             op = IL::CompareOp::ULt;
             break;
         case Op::S_CmpLeU32:
+        case Op::S_CmpkLeU32:
             op = IL::CompareOp::ULe;
             break;
         case Op::S_CmpGtU32:
+        case Op::S_CmpkGtU32:
             op = IL::CompareOp::UGt;
             break;
         case Op::S_CmpGeU32:
+        case Op::S_CmpkGeU32:
             op = IL::CompareOp::UGe;
             break;
         default:
@@ -10640,6 +10689,18 @@ private:
         case Op::S_CmpLeU32:
         case Op::S_CmpGtU32:
         case Op::S_CmpGeU32:
+        case Op::S_CmpkEqI32:
+        case Op::S_CmpkLgI32:
+        case Op::S_CmpkLtI32:
+        case Op::S_CmpkLeI32:
+        case Op::S_CmpkGtI32:
+        case Op::S_CmpkGeI32:
+        case Op::S_CmpkEqU32:
+        case Op::S_CmpkLgU32:
+        case Op::S_CmpkLtU32:
+        case Op::S_CmpkLeU32:
+        case Op::S_CmpkGtU32:
+        case Op::S_CmpkGeU32:
             return LiftCompare(instruction);
         case Op::S_CmpEqU64:
         case Op::S_CmpLgU64:

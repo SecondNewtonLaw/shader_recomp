@@ -94,6 +94,7 @@ foreach ($case in $cases) {
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")
         "meshngg" = @("--test-abi", "--mesh", "--gs-output-registers", "2")
         "divfix" = @("--test-abi")
+        "scalarcmpk" = @("--test-abi")
     }
 
     # Fixtures whose translation is expected to be refused today: they are

@@ -116,6 +116,18 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Sop1, 52, Op::S_AbsI32, "s_abs_i32", {OperandKind::Sdst, OperandKind::Ssrc}),
 
     Make(Encoding::SopK, 0, Op::S_MovkI32, "s_movk_i32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 3, Op::S_CmpkEqI32, "s_cmpk_eq_i32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 4, Op::S_CmpkLgI32, "s_cmpk_lg_i32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 5, Op::S_CmpkGtI32, "s_cmpk_gt_i32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 6, Op::S_CmpkGeI32, "s_cmpk_ge_i32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 7, Op::S_CmpkLtI32, "s_cmpk_lt_i32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 8, Op::S_CmpkLeI32, "s_cmpk_le_i32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 9, Op::S_CmpkEqU32, "s_cmpk_eq_u32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 10, Op::S_CmpkLgU32, "s_cmpk_lg_u32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 11, Op::S_CmpkGtU32, "s_cmpk_gt_u32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 12, Op::S_CmpkGeU32, "s_cmpk_ge_u32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 13, Op::S_CmpkLtU32, "s_cmpk_lt_u32", {OperandKind::Sdst, OperandKind::Simm16}),
+    Make(Encoding::SopK, 14, Op::S_CmpkLeU32, "s_cmpk_le_u32", {OperandKind::Sdst, OperandKind::Simm16}),
     Make(Encoding::SopK, 15, Op::S_AddkI32, "s_addk_i32", {OperandKind::Sdst, OperandKind::Simm16}),
     Make(Encoding::SopK, 16, Op::S_MulkI32, "s_mulk_i32", {OperandKind::Sdst, OperandKind::Simm16}),
 
@@ -4040,6 +4052,30 @@ std::string_view ToString(Op op) noexcept
         return "s_cmp_gt_u32";
     case Op::S_CmpGeU32:
         return "s_cmp_ge_u32";
+    case Op::S_CmpkEqI32:
+        return "s_cmpk_eq_i32";
+    case Op::S_CmpkLgI32:
+        return "s_cmpk_lg_i32";
+    case Op::S_CmpkGtI32:
+        return "s_cmpk_gt_i32";
+    case Op::S_CmpkGeI32:
+        return "s_cmpk_ge_i32";
+    case Op::S_CmpkLtI32:
+        return "s_cmpk_lt_i32";
+    case Op::S_CmpkLeI32:
+        return "s_cmpk_le_i32";
+    case Op::S_CmpkEqU32:
+        return "s_cmpk_eq_u32";
+    case Op::S_CmpkLgU32:
+        return "s_cmpk_lg_u32";
+    case Op::S_CmpkGtU32:
+        return "s_cmpk_gt_u32";
+    case Op::S_CmpkGeU32:
+        return "s_cmpk_ge_u32";
+    case Op::S_CmpkLtU32:
+        return "s_cmpk_lt_u32";
+    case Op::S_CmpkLeU32:
+        return "s_cmpk_le_u32";
     case Op::S_Endpgm:
         return "s_endpgm";
     case Op::S_Nop:
