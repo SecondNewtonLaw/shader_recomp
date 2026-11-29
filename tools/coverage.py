@@ -88,6 +88,16 @@ def lifted_ops():
         if any(begin <= position < stop for begin, stop in refusals):
             continue
         lifted.add(match.group(1))
+
+    # The flat/global/scratch memory family is dispatched by a data table
+    # rather than by case labels, so an opcode it names is lifted even though
+    # the name never appears in the switch. The table is generated from the
+    # ISA XML and read by LiftMemory, which refuses a kind it does not model.
+    table_path = os.path.join(ROOT, "SR.Frontend", "src", "Arch", "Gfx", "GfxMemoryTables.inc")
+    if os.path.exists(table_path):
+        table = open(table_path, encoding="utf-8").read()
+        for match in re.finditer(r"\{Op::(\w+), \{MemKind::", table):
+            lifted.add(match.group(1))
     return lifted
 
 
