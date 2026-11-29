@@ -3874,7 +3874,8 @@ private:
 
         if (instruction.op != Op::ImageLoad &&
             instruction.op != Op::ImageStore && instruction.op != Op::ImageSample &&
-            instruction.op != Op::ImageSampleL && instruction.op != Op::ImageSampleD &&
+            instruction.op != Op::ImageSampleL && instruction.op != Op::ImageSampleLz &&
+            instruction.op != Op::ImageSampleD &&
             instruction.op != Op::ImageGetResinfo &&
             instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 && !atomicKind)
         {
@@ -3922,7 +3923,8 @@ private:
         // resinfo and atomics use the surface directly; gather4 goes through
         // the sampler.
         const bool sampled = instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleL ||
-                             instruction.op == Op::ImageSampleD || instruction.op == Op::ImageGather4;
+                             instruction.op == Op::ImageSampleLz || instruction.op == Op::ImageSampleD ||
+                             instruction.op == Op::ImageGather4;
         std::uint32_t binding = 0;
         for (std::size_t i = 0; i < m_imageBindings.size(); ++i)
         {
@@ -4045,9 +4047,12 @@ private:
             access.channel = static_cast<std::uint8_t>(gatherChannel);
             const IL::PayloadId payload = m_module.payloads.Add(access);
 
+            // image_sample_lz asks for level zero, which is the level the
+            // emitter selects when no level operand is present, so it takes the
+            // two-coordinate form like a plain sample.
             if (instruction.op == Op::ImageLoad ||
-                instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleL ||
-                instruction.op == Op::ImageSampleD)
+                instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleLz ||
+                instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleD)
             {
                 std::vector<IL::ValueId> coordinates{*x, *y};
                 if (instruction.op == Op::ImageSampleD)

@@ -90,6 +90,7 @@ foreach ($case in $cases) {
         "imagegather4" = @("--test-abi", "--user-data-push", "12")
         "imagemip" = @("--test-abi", "--user-data-push", "12")
         "imagesampled" = @("--test-abi", "--user-data-push", "12")
+        "imagesamplel" = @("--test-abi", "--user-data-push", "12")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")
         "meshngg" = @("--test-abi", "--mesh", "--gs-output-registers", "2")

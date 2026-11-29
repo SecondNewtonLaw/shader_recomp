@@ -1,0 +1,41 @@
+# Proves that an explicit level reaches the sample, which needs an image whose
+# levels differ: SR.VkRun's sampled image holds 1..16 in level 0 and 101..104 in
+# level 1, and its sampler clamps the level to [0, 2] so a wrong lift cannot be
+# hidden by the sampler.
+#
+# gfx1030/imagesamplel samples texel (0,0) at level 1 and then through
+# image_sample_lz, which asks for level zero. The three stored words must be
+# 101.0, 102.0 and 1.0 - if the level operand were dropped, the first two would
+# be 1.0 and 2.0 like the last one.
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$vkrun = Join-Path $root "bin/debug/SR.VkRun.exe"
+$compiler = Join-Path $root "bin/debug/shader-recomp.exe"
+$fixture = Join-Path $root "tests/corpus/gfx1030/imagesamplel.hsaco"
+$translated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imagesamplel.spv"
+
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --spirv $translated $fixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the explicit level fixture did not translate"
+    exit 1
+}
+
+$run = & $vkrun $translated 3 --vsharp 0 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the explicit level fixture did not run: $run"
+    exit 1
+}
+$words = @((($run -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+
+# 101.0f, 102.0f, 1.0f.
+$expected = @(1120534528, 1120665600, 1065353216)
+for ($i = 0; $i -lt $expected.Count; ++$i) {
+    $actual = if ($i -lt $words.Count) { $words[$i] } else { "<missing>" }
+    if ($actual -ne "$($expected[$i])") {
+        Write-Host "FAIL: dword ${i}: expected $($expected[$i]), got $actual"
+        Write-Host "      device: $($words -join ' ')"
+        exit 1
+    }
+}
+
+Write-Host "PASS: level 1 sampled through image_sample_l (101, 102) and level 0 through image_sample_lz (1)"

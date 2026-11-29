@@ -331,16 +331,19 @@ int main(int argc, char** argv)
         for (std::size_t index = 0; index < initialValues.size(); ++index)
             initial[index] = initialValues[index];
     }
-    // A 4x4 RGBA32F storage image at set 0 binding 1 stands in for whatever
-    // surface the shader's T# pointed at: the host resolves the descriptor, the
-    // shader reads texels.
+    // A 4x4 RGBA32F image with two levels stands in for whatever surface the
+    // shader's T# pointed at: the host resolves the descriptor, the shader reads
+    // texels, and level 1 is distinct so an explicit level is observable.
     const std::uint32_t imageExtent = 4;
     VkImageCreateInfo imageInfo{};
     imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
     imageInfo.format = VK_FORMAT_R32G32B32A32_SFLOAT;
     imageInfo.extent = {imageExtent, imageExtent, 1};
-    imageInfo.mipLevels = 1;
+    // Two levels: level 0 holds 1..16 by texel and level 1 holds 101..104, so a
+    // shader that selects a level explicitly cannot produce the right answer by
+    // accident - the two levels differ.
+    imageInfo.mipLevels = 2;
     imageInfo.arrayLayers = 1;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_LINEAR;
@@ -389,23 +392,27 @@ int main(int argc, char** argv)
     void* imageMapped = nullptr;
     vkMapMemory(device.logical, imageMemory, 0, VK_WHOLE_SIZE, 0, &imageMapped);
     {
-        VkImageSubresource subresource{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
-        VkSubresourceLayout layout{};
-        vkGetImageSubresourceLayout(device.logical, image, &subresource, &layout);
-        auto* texels = static_cast<float*>(imageMapped);
-        for (std::uint32_t y = 0; y < imageExtent; ++y)
-        {
-            for (std::uint32_t x = 0; x < imageExtent; ++x)
+        auto* base = static_cast<std::uint8_t*>(imageMapped);
+        const auto fill = [&](std::uint32_t level, std::uint32_t extent, float first) {
+            VkImageSubresource subresource{VK_IMAGE_ASPECT_COLOR_BIT, level, 0};
+            VkSubresourceLayout layout{};
+            vkGetImageSubresourceLayout(device.logical, image, &subresource, &layout);
+            for (std::uint32_t y = 0; y < extent; ++y)
             {
-                auto* texel = reinterpret_cast<float*>(reinterpret_cast<std::uint8_t*>(texels) + layout.offset +
-                                                       static_cast<std::size_t>(y) * layout.rowPitch +
-                                                       static_cast<std::size_t>(x) * 16);
-                texel[0] = static_cast<float>(1 + x + y * imageExtent);
-                texel[1] = texel[0] + 1.0f;
-                texel[2] = texel[0] + 2.0f;
-                texel[3] = texel[0] + 3.0f;
+                for (std::uint32_t x = 0; x < extent; ++x)
+                {
+                    auto* texel = reinterpret_cast<float*>(base + layout.offset +
+                                                           static_cast<std::size_t>(y) * layout.rowPitch +
+                                                           static_cast<std::size_t>(x) * 16);
+                    texel[0] = first + static_cast<float>(x + y * extent);
+                    texel[1] = texel[0] + 1.0f;
+                    texel[2] = texel[0] + 2.0f;
+                    texel[3] = texel[0] + 3.0f;
+                }
             }
-        }
+        };
+        fill(0, imageExtent, 1.0f);
+        fill(1, imageExtent / 2, 101.0f);
     }
 
     VkImageViewCreateInfo imageViewInfo{};
@@ -413,7 +420,7 @@ int main(int argc, char** argv)
     imageViewInfo.image = image;
     imageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
     imageViewInfo.format = VK_FORMAT_R32G32B32A32_SFLOAT;
-    imageViewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    imageViewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 2, 0, 1};
 
     VkImageView imageView = VK_NULL_HANDLE;
     vkCreateImageView(device.logical, &imageViewInfo, nullptr, &imageView);
@@ -523,6 +530,9 @@ int main(int argc, char** argv)
     samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    // Without this the level range is [0, 0] and an explicit level 1 would clamp
+    // to level 0, which would hide a wrong lift instead of failing it.
+    samplerInfo.maxLod = VK_LOD_CLAMP_NONE;
 
     VkSampler sampler = VK_NULL_HANDLE;
     vkCreateSampler(device.logical, &samplerInfo, nullptr, &sampler);

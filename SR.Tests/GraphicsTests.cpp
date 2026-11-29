@@ -1334,6 +1334,89 @@ TEST_CASE("DS wrap and conditional exchange act on their data", "[gfx][lds]")
 #endif
 }
 
+TEST_CASE("an explicit level reaches the sample", "[gfx][image]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagesamplel.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the explicit level fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    options.userDataFromPush = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // image_sample_l carries its level as a third operand, image_sample_lz asks
+    // for level zero and therefore carries none. Each sample is one intrinsic
+    // per enabled component (dmask 0xf), so there are four of each.
+    std::size_t withLevel = 0;
+    std::size_t withoutLevel = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageSample))
+                    continue;
+                if (instruction.operands.size() == 3u)
+                    ++withLevel;
+                else if (instruction.operands.size() == 2u)
+                    ++withoutLevel;
+            }
+        }
+    }
+    REQUIRE(withLevel == 4u);
+    REQUIRE(withoutLevel == 4u);
+
+    // The interpreter models one level: both samples read the texel the model
+    // holds. The level is proved on the device - SR.VkRun's image differs
+    // between level 0 and level 1 - and tests/images.ps1 requires that run.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.imageExtents[8] = {4, 4};
+    const std::uint64_t texel = (static_cast<std::uint64_t>(8) << 40);
+    executionOptions.images[texel] = {0x3F800000u, 0x40000000u, 0x40400000u, 0x40800000u};
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    const auto word = [&](std::uint32_t index) {
+        const auto found = execution->buffer.find(index);
+        return found == execution->buffer.end() ? 0u : found->second;
+    };
+    REQUIRE(word(0) == 0x3F800000u); // level "1" in the single-level model
+    REQUIRE(word(1) == 0x40000000u);
+    REQUIRE(word(2) == 0x3F800000u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a decoded image variant is refused by name", "[gfx][image]")
 {
 #if !defined(SR_CORPUS_ROOT)
