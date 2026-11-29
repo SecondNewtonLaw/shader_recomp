@@ -243,38 +243,62 @@ int main(int argc, char** argv)
     VkBufferCreateInfo bufferInfo{};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufferInfo.size = bufferSize;
-    bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                       VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
     VkBuffer buffer = VK_NULL_HANDLE;
     vkCreateBuffer(device.logical, &bufferInfo, nullptr, &buffer);
 
-    VkMemoryRequirements requirements{};
-    vkGetBufferMemoryRequirements(device.logical, buffer, &requirements);
+    VkBufferCreateInfo stagingInfo = bufferInfo;
+    stagingInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VkBuffer staging = VK_NULL_HANDLE;
+    vkCreateBuffer(device.logical, &stagingInfo, nullptr, &staging);
 
     VkPhysicalDeviceMemoryProperties memoryProperties{};
     vkGetPhysicalDeviceMemoryProperties(device.physical, &memoryProperties);
 
-    std::uint32_t memoryType = 0;
-    for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i)
-    {
-        const bool hostVisible = (memoryProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
-        const bool coherent = (memoryProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
-        if ((requirements.memoryTypeBits & (1u << i)) != 0 && hostVisible && coherent)
+    const auto findMemory = [&](VkBuffer which, VkMemoryPropertyFlags required,
+                                VkMemoryPropertyFlags avoid) -> std::uint32_t {
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device.logical, which, &requirements);
+        for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i)
         {
-            memoryType = i;
-            break;
+            const VkMemoryPropertyFlags flags = memoryProperties.memoryTypes[i].propertyFlags;
+            if ((requirements.memoryTypeBits & (1u << i)) != 0 && (flags & required) == required &&
+                (avoid == 0 || (flags & avoid) == 0))
+                return i;
         }
-    }
+        return 0;
+    };
 
+    // The shader's buffer is device local: Vulkan only guarantees atomic
+    // operations on that memory, and buffer atomics are part of the language.
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(device.logical, buffer, &requirements);
     VkMemoryAllocateInfo allocateInfo{};
     allocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     allocateInfo.allocationSize = requirements.size;
-    allocateInfo.memoryTypeIndex = memoryType;
+    allocateInfo.memoryTypeIndex =
+        findMemory(buffer, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
 
     VkDeviceMemory memory = VK_NULL_HANDLE;
     vkAllocateMemory(device.logical, &allocateInfo, nullptr, &memory);
     vkBindBufferMemory(device.logical, buffer, memory, 0);
+
+    // The staging copy carries the initial words up and the results back.
+    VkMemoryRequirements stagingRequirements{};
+    vkGetBufferMemoryRequirements(device.logical, staging, &stagingRequirements);
+    VkMemoryAllocateInfo stagingAllocate{};
+    stagingAllocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    stagingAllocate.allocationSize = stagingRequirements.size;
+    stagingAllocate.memoryTypeIndex = findMemory(staging,
+                                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                                 0);
+    VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+    vkAllocateMemory(device.logical, &stagingAllocate, nullptr, &stagingMemory);
+    vkBindBufferMemory(device.logical, staging, stagingMemory, 0);
 
     if (vsharpAt != 0xFFFFFFFFu)
     {
@@ -298,7 +322,7 @@ int main(int argc, char** argv)
     }
 
     void* mapped = nullptr;
-    vkMapMemory(device.logical, memory, 0, bufferSize, 0, &mapped);
+    vkMapMemory(device.logical, stagingMemory, 0, bufferSize, 0, &mapped);
     std::memset(mapped, 0, bufferSize);
     {
         auto* initial = static_cast<std::uint32_t*>(mapped);
@@ -331,7 +355,7 @@ int main(int argc, char** argv)
     VkMemoryRequirements imageRequirements{};
     vkGetImageMemoryRequirements(device.logical, image, &imageRequirements);
 
-    std::uint32_t imageMemoryType = memoryType;
+    std::uint32_t imageMemoryType = 0;
     bool imageMemoryFound = false;
     for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i)
     {
@@ -615,6 +639,33 @@ int main(int argc, char** argv)
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     vkBeginCommandBuffer(command, &beginInfo);
 
+    const VkPipelineStageFlags shaderStageMask =
+        meshPipeline ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    const VkBufferCopy bufferRegion{0, 0, bufferSize};
+
+    VkBufferMemoryBarrier upload{};
+    upload.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    upload.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+    upload.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    upload.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    upload.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    upload.buffer = staging;
+    upload.size = bufferSize;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
+                         1, &upload, 0, nullptr);
+    vkCmdCopyBuffer(command, staging, buffer, 1, &bufferRegion);
+
+    VkBufferMemoryBarrier toShader{};
+    toShader.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    toShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    toShader.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toShader.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toShader.buffer = buffer;
+    toShader.size = bufferSize;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStageMask, 0, 0, nullptr, 1, &toShader,
+                         0, nullptr);
+
     VkImageMemoryBarrier toGeneral{};
     toGeneral.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     toGeneral.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -647,25 +698,28 @@ int main(int argc, char** argv)
     else
         vkCmdDispatch(command, 1, 1, 1);
 
-    VkBufferMemoryBarrier barrier{};
-    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    barrier.buffer = buffer;
-    barrier.offset = 0;
-    barrier.size = bufferSize;
-    vkCmdPipelineBarrier(command,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_HOST_BIT,
-                         0,
-                         0,
-                         nullptr,
-                         1,
-                         &barrier,
-                         0,
-                         nullptr);
+    VkBufferMemoryBarrier toTransfer{};
+    toTransfer.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    toTransfer.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toTransfer.buffer = buffer;
+    toTransfer.size = bufferSize;
+    vkCmdPipelineBarrier(command, shaderStageMask, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1,
+                         &toTransfer, 0, nullptr);
+    vkCmdCopyBuffer(command, buffer, staging, 1, &bufferRegion);
+
+    VkBufferMemoryBarrier toHost{};
+    toHost.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    toHost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    toHost.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toHost.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    toHost.buffer = staging;
+    toHost.size = bufferSize;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1,
+                         &toHost, 0, nullptr);
     vkEndCommandBuffer(command);
 
     VkSubmitInfo submit{};
@@ -679,7 +733,7 @@ int main(int argc, char** argv)
     for (std::uint32_t i = 0; i < wordCount; ++i)
         std::cout << values[i] << (i + 1 == wordCount ? '\n' : ' ');
 
-    vkUnmapMemory(device.logical, memory);
+    vkUnmapMemory(device.logical, stagingMemory);
     vkDestroyCommandPool(device.logical, commandPool, nullptr);
     vkDestroyPipeline(device.logical, pipeline, nullptr);
     vkDestroyPipelineLayout(device.logical, pipelineLayout, nullptr);
@@ -688,6 +742,8 @@ int main(int argc, char** argv)
     vkDestroyDescriptorSetLayout(device.logical, setLayout, nullptr);
     vkDestroyBuffer(device.logical, buffer, nullptr);
     vkFreeMemory(device.logical, memory, nullptr);
+    vkDestroyBuffer(device.logical, staging, nullptr);
+    vkFreeMemory(device.logical, stagingMemory, nullptr);
     vkDestroyDevice(device.logical, nullptr);
     vkDestroyInstance(instance, nullptr);
     return 0;

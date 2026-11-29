@@ -253,7 +253,10 @@ Each phase ends with something executable, not with a table entry.
 8. **Mesh output (done).** `SR.VkRun --mesh` enables `VK_EXT_mesh_shader` with
    `meshShader` and Vulkan 1.3 dynamic rendering, creates a graphics pipeline
    whose only stage is the mesh stage with rasterization discarded, and draws
-   with `vkCmdDrawMeshTasksEXT`. `shader-recomp --mesh` lifts an NGG program
+   with `vkCmdDrawMeshTasksEXT`. `SR.VkRun` keeps the shader's buffer in
+   device-local memory and uses a host-visible staging copy with an upload and a
+   download around the dispatch, because Vulkan only guarantees atomic
+   operations on device-local memory. `shader-recomp --mesh` lifts an NGG program
    into a `MeshEXT` module: the staged exports become mesh vertices at the
    dynamic emitted index (`MeshVertexPosition`), the program end closes the one
    triangle and announces both counts (`MeshPrimitiveVertices`,
