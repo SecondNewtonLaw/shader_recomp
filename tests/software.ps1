@@ -1,0 +1,98 @@
+# Runs the corpus through a *software* Vulkan implementation, so the SPIR-V this
+# project emits is checked against a second, independent Vulkan implementation
+# and not only against the installed vendor driver.
+#
+# SwiftShader is the software device Chrome, Edge and Steam ship. It implements
+# Vulkan 1.3 without SPV_KHR_physical_storage_buffer and without float16
+# conversions, so fixtures whose modules use the physical-pointer buffer model
+# (`device.load`/`device.store`, which the V# path needs) or half-precision
+# arithmetic are reported as unsupported by the device rather than as failures -
+# that is a property of the device, not of the translation.
+#
+# usage: pwsh -File tests/software.ps1 [-Icd <path to vk_swiftshader_icd.json>]
+param(
+    [string]$Configuration = "debug",
+    [string]$Bin = "",
+    [string]$Icd = ""
+)
+
+$ErrorActionPreference = "Stop"
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$root = Split-Path -Parent $here
+if ([string]::IsNullOrEmpty($Bin)) {
+    $Bin = Join-Path $root "bin\$Configuration"
+}
+
+# Find a SwiftShader manifest if none was named: Chromium/Edge/Steam all ship one.
+if ([string]::IsNullOrEmpty($Icd)) {
+    $candidates = @(
+        "$env:LOCALAPPDATA\ms-playwright",
+        "$env:ProgramFiles\Google\Chrome\Application",
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application",
+        "${env:ProgramFiles(x86)}\Steam\bin\cef"
+    ) | Where-Object { Test-Path $_ }
+    foreach ($candidate in $candidates) {
+        $found = Get-ChildItem -Path $candidate -Recurse -Filter "vk_swiftshader_icd.json" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($found) {
+            $Icd = $found.FullName
+            break
+        }
+    }
+}
+if ([string]::IsNullOrEmpty($Icd) -or -not (Test-Path $Icd)) {
+    Write-Host "no SwiftShader manifest found; pass -Icd <vk_swiftshader_icd.json>"
+    exit 1
+}
+
+$env:VK_DRIVER_FILES = $Icd
+$env:VK_ICD_FILENAMES = $Icd
+
+$driver = Join-Path $Bin "shader-recomp.exe"
+$vkrun = Join-Path $Bin "SR.VkRun.exe"
+$work = Join-Path $env:TEMP "sr-software"
+New-Item -ItemType Directory -Force $work | Out-Null
+
+Write-Host "device: SwiftShader ($Icd)"
+
+$options = @{
+    "scalarcmpk" = @("--user-data-push", "4")
+    "vop1misc" = @()
+    "vop2misc" = @()
+    "controlflow" = @()
+    "divfix" = @()
+    "dsmisc" = @()
+    "buffernarrow" = @("--user-data-push", "4")
+    "memory" = @()
+}
+
+$ran = 0
+$unsupported = 0
+$failed = 0
+foreach ($directory in (Get-ChildItem (Join-Path $here "corpus") -Directory | Sort-Object Name)) {
+    foreach ($fixture in (Get-ChildItem $directory.FullName -Filter *.hsaco | Sort-Object Name)) {
+        $name = $fixture.BaseName
+        $optionsFor = if ($options.ContainsKey($name)) { $options[$name] } else { @("--test-abi") }
+        if (-not ($optionsFor -contains "--test-abi")) { $optionsFor = @("--test-abi") + $optionsFor }
+        $module = Join-Path $work "$($directory.Name)-$name.spv"
+        $arguments = @("--arch", $directory.Name, "--stage", "compute", "--spirv", $module) + $optionsFor + @($fixture.FullName)
+        $output = & $driver @arguments 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            continue # refused by design or not translated; the sweep owns those
+        }
+        $run = & $vkrun $module 4 2>&1
+        $text = ($run | Out-String)
+        if ($LASTEXITCODE -eq 0) {
+            $ran++
+        } elseif ($text -match "UNSUPPORTED|UNREACHABLE|Unsupported capability") {
+            $unsupported++
+        } else {
+            $failed++
+            Write-Host ("FAIL {0}/{1}: {2}" -f $directory.Name, $name, ($text -split "`n" | Select-Object -First 1))
+        }
+    }
+}
+
+Write-Host ""
+Write-Host "software device: $ran modules executed, $unsupported unsupported by the device, $failed failed"
+if ($failed -gt 0) { exit 1 }
