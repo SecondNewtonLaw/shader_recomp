@@ -2,20 +2,20 @@
   "generations": {
     "gfx10": {
       "total": 1149,
-      "decoded": 1031,
-      "lifted": 888,
+      "decoded": 1034,
+      "lifted": 891,
       "liftedIsUpperBound": true
     },
     "gfx1013": {
       "total": 1153,
-      "decoded": 1031,
-      "lifted": 888,
+      "decoded": 1034,
+      "lifted": 891,
       "liftedIsUpperBound": true
     },
     "gfx1030": {
       "total": 1153,
-      "decoded": 1031,
-      "lifted": 888,
+      "decoded": 1034,
+      "lifted": 891,
       "liftedIsUpperBound": true
     },
     "gfx1100": {

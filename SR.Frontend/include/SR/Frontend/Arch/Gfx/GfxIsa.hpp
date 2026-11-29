@@ -1188,6 +1188,10 @@ enum class Op : std::uint16_t
     ImageSampleL,
     ImageGather4,
     ImageGetLod,
+    // VOP1 forms the gfx10 base encodes but later generations renumber.
+    V_CvtRpiI32F32,
+    V_CvtFlrI32F32,
+    V_FfbhI32,
     ImageLoadPck,
     ImageLoadPckSgn,
     ImageLoadMipPck,

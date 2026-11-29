@@ -190,6 +190,12 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Vop1, 2, Op::V_ReadfirstlaneB32, "v_readfirstlane_b32",
          {OperandKind::Vop1Sdst, OperandKind::Src}),
     Make(Encoding::Vop1, 17, Op::V_CvtF32Ubyte0, "v_cvt_f32_ubyte0", {OperandKind::Vgpr, OperandKind::Src}),
+    // Measured on gfx1030: llvm-mc encodes v_cvt_rpi_i32_f32 as VOP1 12,
+    // v_cvt_flr_i32_f32 as 13 and v_ffbh_i32 as 59 (v_cls_i32 does not exist on
+    // this generation - it is a later renumbering).
+    Make(Encoding::Vop1, 12, Op::V_CvtRpiI32F32, "v_cvt_rpi_i32_f32", {OperandKind::Vgpr, OperandKind::Src}),
+    Make(Encoding::Vop1, 13, Op::V_CvtFlrI32F32, "v_cvt_flr_i32_f32", {OperandKind::Vgpr, OperandKind::Src}),
+    Make(Encoding::Vop1, 59, Op::V_FfbhI32, "v_ffbh_i32", {OperandKind::Vgpr, OperandKind::Src}),
     Make(Encoding::Vop1, 18, Op::V_CvtF32Ubyte1, "v_cvt_f32_ubyte1", {OperandKind::Vgpr, OperandKind::Src}),
     Make(Encoding::Vop1, 19, Op::V_CvtF32Ubyte2, "v_cvt_f32_ubyte2", {OperandKind::Vgpr, OperandKind::Src}),
     Make(Encoding::Vop1, 20, Op::V_CvtF32Ubyte3, "v_cvt_f32_ubyte3", {OperandKind::Vgpr, OperandKind::Src}),
@@ -3246,6 +3252,12 @@ std::string_view ToString(Op op) noexcept
         return "image_gather4";
     case Op::ImageGetLod:
         return "image_get_lod";
+    case Op::V_CvtRpiI32F32:
+        return "v_cvt_rpi_i32_f32";
+    case Op::V_CvtFlrI32F32:
+        return "v_cvt_flr_i32_f32";
+    case Op::V_FfbhI32:
+        return "v_ffbh_i32";
     case Op::ImageLoadPck:
         return "image_load_pck";
     case Op::ImageLoadPckSgn:

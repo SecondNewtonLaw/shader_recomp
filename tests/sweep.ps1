@@ -103,6 +103,7 @@ foreach ($case in $cases) {
         "divfix" = @("--test-abi")
         "mubufatomicops" = @("--test-abi", "--user-data-push", "5")
         "scalarcmpk" = @("--test-abi")
+        "vop1misc" = @("--test-abi")
         "globalnarrow" = @("--test-abi")
     }
 

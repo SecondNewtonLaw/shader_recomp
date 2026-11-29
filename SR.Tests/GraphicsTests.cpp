@@ -1957,6 +1957,61 @@ TEST_CASE("a decoded but unmodelled buffer access is refused by name", "[gfx][bu
 #endif
 }
 
+TEST_CASE("the gfx10 VOP1 conversions and the leading-bit count", "[gfx][valu]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("vop1misc.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the VOP1 fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // floor(2.75) = 2, floor(-2.25) = -3; nearest(-2.25) = -2, nearest(2.75) = 3
+    // (neither is a tie, whose direction the description does not state);
+    // ffbh counts the leading bits equal to the sign, including it, and stores
+    // -1 when every bit is the sign: 1 -> 31, 0x80000000 -> 1, 0 -> -1,
+    // 0xFFFFFFFE -> 31.
+    const std::array<std::uint32_t, 8> expected = {2u,          0xFFFFFFFDu, 0xFFFFFFFEu, 3u,
+                                                   31u,         1u,          0xFFFFFFFFu, 31u};
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        INFO("dword " << i);
+        REQUIRE(execution->buffer.at(static_cast<std::uint32_t>(i)) == expected[i]);
+    }
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("the compare-with-immediate forms set SCC", "[gfx][scalar]")
 {
 #if !defined(SR_CORPUS_ROOT)

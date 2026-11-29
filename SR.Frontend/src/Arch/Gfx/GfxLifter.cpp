@@ -3326,6 +3326,38 @@ private:
         return WriteDest(instruction.operands[0], result, instruction.pc);
     }
 
+    // v_ffbh_i32 counts the leading bits that are the same as the sign bit -
+    // which is clz for a non-negative input and clz of the complement for a
+    // negative one - and stores -1 when every bit is the sign.
+    [[nodiscard]] Result<void> LiftFindFirstBitHigh(const DecodedInstruction& instruction)
+    {
+        const auto source = ReadBits(instruction.operands[1], instruction.pc);
+        if (!source)
+            return std::unexpected(source.error());
+
+        const IL::TypeId u32 = m_module.types.U32();
+        const IL::ValueId allOnes = m_builder.ConstantU32(0xFFFFFFFFu);
+        const IL::ValueId isZero =
+            m_builder.CompareValue(IL::CompareOp::UEq, *source, m_builder.ConstantU32(0), false);
+        const IL::ValueId isAllOnes = m_builder.CompareValue(IL::CompareOp::UEq, *source, allOnes, false);
+        const IL::ValueId negative = m_builder.CompareValue(
+            IL::CompareOp::UNe,
+            Bin(instruction, IL::BinaryOp::And, *source, m_builder.ConstantU32(0x80000000u)),
+            m_builder.ConstantU32(0), false);
+
+        const IL::ValueId complement =
+            m_builder.UnaryValue(IL::UnaryOp::Not, u32, *source, false);
+        const IL::ValueId leading =
+            m_builder.UnaryValue(IL::UnaryOp::Clz, u32, *source, false);
+        const IL::ValueId leadingOfComplement =
+            m_builder.UnaryValue(IL::UnaryOp::Clz, u32, complement, false);
+        const IL::ValueId count =
+            m_builder.SelectValue(u32, negative, leadingOfComplement, leading, false);
+        const IL::ValueId uniform = m_builder.SelectValue(u32, isZero, allOnes, count, false);
+        const IL::ValueId result = m_builder.SelectValue(u32, isAllOnes, allOnes, uniform, false);
+        return WriteDest(instruction.operands[0], result, instruction.pc);
+    }
+
     // V_BCNT_U32_B32: popcount(src0) + src1.
     [[nodiscard]] Result<void> LiftBitCount(const DecodedInstruction& instruction)
     {
@@ -10610,9 +10642,13 @@ private:
             return WriteDest(instruction.operands[0], broadcast, instruction.pc);
         }
         case Op::V_CvtNearestI32F32:
+        case Op::V_CvtRpiI32F32:
             return LiftConvertRound(instruction, IL::UnaryOp::RoundEven);
         case Op::V_CvtFloorI32F32:
+        case Op::V_CvtFlrI32F32:
             return LiftConvertRound(instruction, IL::UnaryOp::Floor);
+        case Op::V_FfbhI32:
+            return LiftFindFirstBitHigh(instruction);
         case Op::V_CvtF32Ubyte0:
             return LiftByteToFloat(instruction, 0);
         case Op::V_CvtF32Ubyte1:
