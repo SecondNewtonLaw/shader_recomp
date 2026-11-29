@@ -1,0 +1,66 @@
+; A mesh module with real outputs: three vertices with a Position, one triangle
+; index list, and a storage-buffer store so the run can be observed. This is the
+; shape the emitter has to produce for mesh/NGG output.
+OpCapability Shader
+OpCapability MeshShadingEXT
+OpExtension "SPV_EXT_mesh_shader"
+OpMemoryModel Logical GLSL450
+OpEntryPoint MeshEXT %main "main" %vertices %primitives %buffer
+OpExecutionMode %main LocalSize 1 1 1
+OpExecutionMode %main OutputVertices 3
+OpExecutionMode %main OutputPrimitivesEXT 1
+OpExecutionMode %main OutputTrianglesEXT
+OpDecorate %vertex Block
+OpMemberDecorate %vertex 0 BuiltIn Position
+OpDecorate %primitives PerPrimitiveEXT
+OpDecorate %buffer DescriptorSet 0
+OpDecorate %buffer Binding 0
+OpDecorate %runtime ArrayStride 4
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %block Block
+%void = OpTypeVoid
+%f32 = OpTypeFloat 32
+%u32 = OpTypeInt 32 0
+%v4f = OpTypeVector %f32 4
+%v3u = OpTypeVector %u32 3
+%u0 = OpConstant %u32 0
+%u1 = OpConstant %u32 1
+%u2 = OpConstant %u32 2
+%u3 = OpConstant %u32 3
+%u7 = OpConstant %u32 7
+%f0 = OpConstant %f32 0
+%f1 = OpConstant %f32 1
+%fn = OpTypeFunction %void
+%vertex = OpTypeStruct %v4f
+%verts_arr = OpTypeArray %vertex %u3
+%prims_arr = OpTypeArray %v3u %u1
+%ptr_verts = OpTypePointer Output %verts_arr
+%ptr_prims = OpTypePointer Output %prims_arr
+%ptr_v4f = OpTypePointer Output %v4f
+%ptr_v3u = OpTypePointer Output %v3u
+%vertices = OpVariable %ptr_verts Output
+%primitives = OpVariable %ptr_prims Output
+%runtime = OpTypeRuntimeArray %u32
+%block = OpTypeStruct %runtime
+%ptrBlock = OpTypePointer StorageBuffer %block
+%ptrU32 = OpTypePointer StorageBuffer %u32
+%buffer = OpVariable %ptrBlock StorageBuffer
+%pos0 = OpConstantComposite %v4f %f0 %f0 %f0 %f1
+%pos1 = OpConstantComposite %v4f %f1 %f0 %f0 %f1
+%pos2 = OpConstantComposite %v4f %f0 %f1 %f0 %f1
+%tri = OpConstantComposite %v3u %u0 %u1 %u2
+%main = OpFunction %void None %fn
+%label = OpLabel
+%p0 = OpAccessChain %ptr_v4f %vertices %u0 %u0
+OpStore %p0 %pos0
+%p1 = OpAccessChain %ptr_v4f %vertices %u1 %u0
+OpStore %p1 %pos1
+%p2 = OpAccessChain %ptr_v4f %vertices %u2 %u0
+OpStore %p2 %pos2
+%q0 = OpAccessChain %ptr_v3u %primitives %u0
+OpStore %q0 %tri
+%element = OpAccessChain %ptrU32 %buffer %u0 %u0
+OpStore %element %u7
+OpSetMeshOutputsEXT %u3 %u1
+OpReturn
+OpFunctionEnd
