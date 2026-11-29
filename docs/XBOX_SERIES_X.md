@@ -256,7 +256,17 @@ Each phase ends with something executable, not with a table entry.
    state, so the pipeline states it with `--buffer-format <number << 4 | data>`
    and an unstated layout is refused rather than guessed.
    `gfx1030/typedmubuf` reads 8_8_8_8_UNORM (code 56) and needs 128/255, 1.0, 0.0
-   and 64/255 from the fixture word.. The numbers say the lifter covers 86% of what the
+   and 64/255 from the fixture word.
+   The d16 variants are blocked by a defect the attempt to lift them exposed, not
+   by the packing: a *plain* `buffer_load_format_xy` of a 16_16_FLOAT surface
+   (unified code 29) returns 512.0 for a field holding 2.0, while the same surface
+   stores correctly (the typed store writes 0x43004000 for the pair 2.0 and 3.5).
+   So `ConvertBufferComponent`'s 16-bit float path is wrong on the load side and
+   no fixture had exercised it - the typed-buffer loads that were verified used
+   8_8_8_8_UNORM and 16_16_16_16_UNORM. The d16 lift was written, measured against
+   this and reverted; the next step is the small fixture that isolates the f16
+   field load (a 16_16_FLOAT surface read by the plain `_xy` form) and the fix in
+   the converter.. The numbers say the lifter covers 86% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
    when its body does more than report the instruction unlifted: the test is
    whether the first statement is an error return, so a body that lifts and
