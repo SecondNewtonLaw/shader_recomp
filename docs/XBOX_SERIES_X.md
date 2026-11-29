@@ -273,9 +273,22 @@ Each phase ends with something executable, not with a table entry.
    in the pool. Since 512.0 is 0x44000000, the device behaves as if the field were
    0x6000 - an exponent of 24 rather than 16 - which no step of the emitted code can
    produce from 0x43004000. The emulation was reverted rather than shipped
-   unexplained. The next probe stores the intermediate field, exponent and biased
-   exponent to the test buffer, so the first instruction the driver computes
-   differently is named instead of inferred.. The numbers say the lifter covers 86% of what the
+   unexplained.
+   Two hand-written probes then took the suspicion off the converter. A
+   twenty-line module reads word 0 of the test buffer and stores the raw word,
+   the 16-bit mask constant and `OpBitwiseAnd(word, 0xFFFF)`: it prints
+   0x43004000, 65535 and 0x6000 - the mask is right, the input is right, and the
+   AND returns a bit the input does not have. Replacing the AND with
+   `LShr(Shl(word, 16), 16)` returns the same 0x6000, while a store of `word`
+   itself returns 0x43004000 in the same run. Two formulations of the mask
+   agreeing on an impossible value beside a correct store of the input is not
+   arithmetic: those modules read and write one buffer, so the next probe
+   separates them - read through the V# device address, write through the test
+   buffer binding - which tells a lowering artifact of the single-buffer ABI
+   from a driver defect. The d16 forms stay refused and the f16 load keeps its
+   conversion until that probe answers.
+
+   The numbers say the lifter covers 86% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
    when its body does more than report the instruction unlifted: the test is
    whether the first statement is an error return, so a body that lifts and
