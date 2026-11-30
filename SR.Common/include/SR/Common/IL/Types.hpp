@@ -139,6 +139,7 @@ public:
     // Lookups on an immutable, already-interned table.
     [[nodiscard]] TypeId FindBool() const;
     [[nodiscard]] TypeId FindInt(std::uint8_t width, bool isSigned) const;
+    [[nodiscard]] TypeId FindVector(TypeId element, std::uint32_t count) const;
     [[nodiscard]] TypeId FindFloat(FloatFormat format) const;
     [[nodiscard]] TypeId FindPointer(Space space, TypeId pointee) const;
 

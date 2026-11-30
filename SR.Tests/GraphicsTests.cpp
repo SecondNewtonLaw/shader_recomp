@@ -3259,6 +3259,97 @@ TEST_CASE("image_sample reads through a sampler binding", "[gfx][image][sample]"
 #endif
 }
 
+TEST_CASE("image_sample_o applies the constant user offset", "[gfx][image][sample]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagesampleo.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the offset sample fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u); // T# at s0..s7, S# at s8..s11
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // Two of the three samples carry an offset: (1, 0) and (-1, 0), the second
+    // proving the field is signed.
+    std::vector<std::pair<int, int>> offsets;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageSample) ||
+                    instruction.payload == SR::IL::NoPayload)
+                    continue;
+                const auto* access =
+                    std::get_if<SR::IL::ImageAccessDesc>(&module->payloads.Get(instruction.payload));
+                REQUIRE(access != nullptr);
+                if (!access->hasOffset)
+                    continue;
+                const std::pair<int, int> offset{static_cast<int>(access->offsetX),
+                                                 static_cast<int>(access->offsetY)};
+                // One intrinsic per component repeats the same offset four times.
+                if (std::find(offsets.begin(), offsets.end(), offset) == offsets.end())
+                    offsets.push_back(offset);
+            }
+        }
+    }
+    REQUIRE(offsets.size() == 2u);
+    REQUIRE(offsets[0].first == 1);
+    REQUIRE(offsets[0].second == 0);
+    REQUIRE(offsets[1].first == -1);
+    REQUIRE(offsets[1].second == 0);
+
+    // The interpreter joins the offset to the texel coordinate: the first sample
+    // asks for (0,0) plus (1,0), the plain one for (0,0), and the third for
+    // (1,0) plus (-1,0).
+    SR::IL::ExecutionOptions executionOptions;
+    const auto key = [](std::uint64_t x, std::uint64_t y) {
+        return (8ull << 40) | ((y & 0xFFFFFull) << 20) | (x & 0xFFFFFull);
+    };
+    // The model keys a texel by the low twenty bits of the coordinate word, so
+    // the float 0.125 has key 0 and its offset lands on key 1; the third sample
+    // starts at key 0 and steps back one, which wraps to 0xFFFFF.
+    executionOptions.images[key(1, 0)][0] = 0x40000000u;     // 2.0
+    executionOptions.images[key(0, 0)][0] = 0x3F800000u;     // 1.0
+    executionOptions.images[key(0xFFFFF, 0)][0] = 0x3F800000u; // 1.0
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    REQUIRE(execution->buffer.at(0) == 0x40000000u);
+    REQUIRE(execution->buffer.at(1) == 0x3F800000u);
+    REQUIRE(execution->buffer.at(2) == 0x3F800000u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("image_store round-trips a texel", "[gfx][image][store]")
 {
 #if !defined(SR_CORPUS_ROOT)

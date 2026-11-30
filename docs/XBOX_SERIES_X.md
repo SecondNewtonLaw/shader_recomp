@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; `tests/software.ps1` executes 69 of them on SwiftShader with no failure (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; `tests/software.ps1` executes 70 of them on SwiftShader with no failure (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 903 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 903 of 1038 (of 1153), gfx1200 1514 of 1729 decoded (the
+   count beside it: gfx10 lifts 919 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 919 of 1038 (of 1153), gfx1200 1530 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). Two instructions have no SPIR-V equivalent and are
@@ -300,6 +300,21 @@ Each phase ends with something executable, not with a table entry.
    them, and the hardware device is not used. The conversion itself is covered
    by the interpreter, which requires 0x3C00 to be 1.0 through the 16_FLOAT
    path.
+   The sixteen `image_sample*_o` forms lift: the first address dword holds the
+   texel offset (x in bits 0..7, y in 8..15, each signed) and the coordinates
+   start one dword later. SPIR-V states a texel offset as *constant* data - the
+   `ConstOffset` image operand - and this device reports
+   `shaderImageGatherExtended = false`, so the dynamic `Offset` operand is not
+   available either. The lift therefore folds an offset the program states as a
+   constant: a `v_mov_b32` of an immediate in the same basic block, tracked per
+   block so a value another path wrote is never read here. A computed offset is
+   refused with `SR-GFX-LIFT-099` rather than folded into the coordinates.
+   `gfx1030/imagesampleo` samples (0.125, 0.125) with offset (1, 0), which must
+   read texel (1,0) = 2.0 while the plain sample beside it stays at (0,0) = 1.0,
+   and then samples (0.375, 0.125) with offset (-1, 0), which must come back to
+   texel (0,0) = 1.0 and so proves the field is sign-extended. SwiftShader
+   printed 2.0, 1.0, 1.0 for the three samples; the interpreter test requires the
+   two distinct offset descriptors and the same three words.
 
    The numbers say the lifter covers 86% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted

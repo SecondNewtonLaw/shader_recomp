@@ -1034,8 +1034,15 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                                                               "image access without a descriptor",
                                                               instruction.sourcePc));
 
-                    const std::uint64_t x = read(instruction.operands[0]);
-                    const std::uint64_t y = read(instruction.operands[1]);
+                    std::uint64_t x = read(instruction.operands[0]);
+                    std::uint64_t y = read(instruction.operands[1]);
+                    if (image->hasOffset)
+                    {
+                        // A user offset moves the texel coordinate, and it is a
+                        // signed texel count.
+                        x = static_cast<std::uint64_t>(static_cast<std::int64_t>(x) + image->offsetX);
+                        y = static_cast<std::uint64_t>(static_cast<std::int64_t>(y) + image->offsetY);
+                    }
                     const std::uint64_t key = (static_cast<std::uint64_t>(image->binding) << 40) | ((y & 0xFFFFF) << 20) |
                                               (x & 0xFFFFF);
 

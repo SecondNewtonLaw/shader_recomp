@@ -494,6 +494,30 @@ public:
                 return std::unexpected(declarations.error());
         }
 
+        // A sample's user offset is constant data that a const-offset names, and
+        // SPIR-V keeps constants out of the function bodies, so they are emitted
+        // here with the rest.
+        for (const IL::Function& function : m_module.functions)
+        {
+            for (const IL::Block& block : function.blocks)
+            {
+                for (const IL::Instruction& instruction : block.body)
+                {
+                    if (instruction.op != IL::Op::Intrinsic ||
+                        instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::ImageSample) ||
+                        instruction.payload == IL::NoPayload)
+                        continue;
+                    const auto* access =
+                        std::get_if<IL::ImageAccessDesc>(&m_module.payloads.Get(instruction.payload));
+                    if (access == nullptr || !access->hasOffset)
+                        continue;
+                    const auto offset = OffsetConstant(access->offsetX, access->offsetY);
+                    if (!offset)
+                        return std::unexpected(offset.error());
+                }
+            }
+        }
+
         const auto status = EmitFunction();
         if (!status)
             return std::unexpected(status.error());
@@ -1958,6 +1982,29 @@ private:
         return (static_cast<std::uint64_t>(type) << 32) ^ (bits & 0xFFFFFFFFu);
     }
 
+    // A constant (x, y) integer vector a const-offset can name.
+    [[nodiscard]] Result<std::uint32_t> OffsetConstant(std::int8_t x, std::int8_t y)
+    {
+        const std::uint32_t key = (static_cast<std::uint32_t>(static_cast<std::uint8_t>(x)) << 8u) |
+                                  static_cast<std::uint32_t>(static_cast<std::uint8_t>(y));
+        if (const auto it = m_offsetConstants.find(key); it != m_offsetConstants.end())
+            return it->second;
+
+        // The coordinate vector is two dwords, so the const-offset is one of the
+        // same shape; a negative texel offset is the two's-complement pattern of
+        // the signed value in that dword.
+        const auto xId = U32Constant(static_cast<std::uint32_t>(static_cast<std::int32_t>(x)));
+        if (!xId)
+            return std::unexpected(xId.error());
+        const auto yId = U32Constant(static_cast<std::uint32_t>(static_cast<std::int32_t>(y)));
+        if (!yId)
+            return std::unexpected(yId.error());
+        const std::uint32_t id = NewId();
+        Op(44 /* OpConstantComposite */, {m_imageVec2i, id, *xId, *yId});
+        m_offsetConstants.emplace(key, id);
+        return id;
+    }
+
     [[nodiscard]] Result<std::uint32_t> U32Constant(std::uint32_t value)
     {
         const auto it = m_u32Constants.find(value);
@@ -3198,7 +3245,27 @@ private:
                 const std::uint32_t sampledObject = NewId();
                 Op(OpSampledImage, {image->sampledImageType, sampledObject, imageObject, samplerObject});
 
-                if (instruction.operands.size() == 6)
+            // The user offset of the _o forms is constant data, so it becomes a
+            // const-offset: the mask bit is 8, its operand is an integer vector,
+            // and it follows any level, bias, gradient or reference because
+            // SPIR-V orders the image operands by mask bit.
+            const std::size_t operandCount = instruction.operands.size();
+            std::vector<std::uint32_t> userOffset;
+            if (access->hasOffset)
+            {
+                const auto offset = OffsetConstant(access->offsetX, access->offsetY);
+                if (!offset)
+                    return std::unexpected(offset.error());
+                userOffset.push_back(*offset);
+            }
+            const std::uint32_t offsetMask = userOffset.empty() ? 0u : 8u; // ConstOffset
+                // Append the image-operand mask and, when the sample has one, the
+                // user offset pair.
+                const auto emitImageOperands = [&](std::vector<std::uint32_t>& operands, std::uint32_t mask, std::size_t maskIndex) {
+                    operands.insert(operands.begin() + static_cast<std::ptrdiff_t>(maskIndex), mask | offsetMask);
+                    operands.insert(operands.end(), userOffset.begin(), userOffset.end());
+                };
+                if (operandCount == 6)
                 {
                     // image_sample_d: the gradient pair is (dx.xy, dy.xy).
                     auto floatComponent = [&](std::size_t operand, std::uint32_t& out) -> Result<void> {
@@ -3223,8 +3290,11 @@ private:
                     Op(OpCompositeConstruct, {m_imageVec2f, dy, gradient[2], gradient[3]});
 
                     const std::uint32_t texel = NewId();
-                    Op(OpImageSampleExplicitLod, {m_imageVec4, texel, sampledObject, floatCoordinate,
-                                                  4 /* Grad */, dx, dy});
+                    std::vector<std::uint32_t> sampleOperands = {m_imageVec4,        texel,
+                                                                 sampledObject,      floatCoordinate,
+                                                                 dx,                 dy};
+                    emitImageOperands(sampleOperands, 4 /* Grad */, 4);
+                    Op(OpImageSampleExplicitLod, sampleOperands);
                     const std::uint32_t component = NewId();
                     Op(OpCompositeExtract, {m_imageVec4Element, component, texel,
                                             static_cast<std::uint32_t>(access->component & 3)});
@@ -3250,8 +3320,7 @@ private:
                     // and the texel, 0.0 otherwise. The level is explicit so a
                     // compute stage needs no derivative group.
                     // Three operands carry the reference alone; four add a level.
-                    if (instruction.operands.size() != 3 && instruction.operands.size() != 4 &&
-                        instruction.operands.size() != 7)
+                    if (operandCount != 3 && operandCount != 4 && operandCount != 7)
                         return std::unexpected(EmitError("SR-SPV-124",
                                                          "a comparison sample needs a depth reference",
                                                          instruction.sourcePc));
@@ -3266,7 +3335,7 @@ private:
                     // image_sample_c_d adds the gradient pair; the plain
                     // comparison samples level zero.
                     const std::uint32_t texel = NewId();
-                    if (instruction.operands.size() == 7)
+                    if (operandCount == 7)
                     {
                         std::array<std::uint32_t, 4> gradient{};
                         for (std::size_t index = 0; index < gradient.size(); ++index)
@@ -3282,14 +3351,16 @@ private:
                         Op(OpCompositeConstruct, {m_imageVec2f, dx, gradient[0], gradient[1]});
                         const std::uint32_t dy = NewId();
                         Op(OpCompositeConstruct, {m_imageVec2f, dy, gradient[2], gradient[3]});
-                        Op(OpImageSampleDrefExplicitLod,
-                           {m_imageVec4Element, texel, sampledObject, floatCoordinate, referenceFloat,
-                            4 /* Grad */, dx, dy});
+                        std::vector<std::uint32_t> sampleOperands = {
+                            m_imageVec4Element, texel, sampledObject, floatCoordinate, referenceFloat,
+                            dx,                 dy};
+                        emitImageOperands(sampleOperands, 4 /* Grad */, 5);
+                        Op(OpImageSampleDrefExplicitLod, sampleOperands);
                     }
                     else
                     {
                         std::uint32_t levelId = m_imageZeroLod;
-                        if (instruction.operands.size() == 4)
+                        if (operandCount == 4)
                         {
                             const auto level = ValueId(function, instruction.operands[3]);
                             if (!level)
@@ -3298,9 +3369,11 @@ private:
                             levelId = NewId();
                             Op(OpBitcast, {m_imageVec4Element, levelId, *level});
                         }
-                        Op(OpImageSampleDrefExplicitLod,
-                           {m_imageVec4Element, texel, sampledObject, floatCoordinate, referenceFloat,
-                            2 /* Lod */, levelId});
+                        std::vector<std::uint32_t> sampleOperands = {m_imageVec4Element, texel,
+                                                                     sampledObject,      floatCoordinate,
+                                                                     referenceFloat,     levelId};
+                        emitImageOperands(sampleOperands, 2 /* Lod */, 5);
+                        Op(OpImageSampleDrefExplicitLod, sampleOperands);
                     }
 
                     const IL::ValueId resultValue = instruction.results[0];
@@ -3327,7 +3400,7 @@ private:
                     // form at all without a derivative group, and this device
                     // ignores the bias operand there (bias 100 selected level 0),
                     // which is why the model does not rely on it.
-                    if (instruction.operands.size() != 3)
+                    if (operandCount != 3)
                         return std::unexpected(
                             EmitError("SR-SPV-123", "a biased sample needs one bias operand", instruction.sourcePc));
                     const auto bias = ValueId(function, instruction.operands[2]);
@@ -3340,13 +3413,17 @@ private:
                     const std::uint32_t texel = NewId();
                     if (ExecutionModel(m_module.stage) == 4 /* Fragment */)
                     {
-                        Op(OpImageSampleImplicitLod, {m_imageVec4, texel, sampledObject, floatCoordinate,
-                                                      1 /* Bias */, biasFloat});
+                        std::vector<std::uint32_t> sampleOperands = {
+                            m_imageVec4, texel, sampledObject, floatCoordinate, biasFloat};
+                        emitImageOperands(sampleOperands, 1 /* Bias */, 4);
+                        Op(OpImageSampleImplicitLod, sampleOperands);
                     }
                     else
                     {
-                        Op(OpImageSampleExplicitLod, {m_imageVec4, texel, sampledObject, floatCoordinate,
-                                                      2 /* Lod */, biasFloat});
+                        std::vector<std::uint32_t> sampleOperands = {
+                            m_imageVec4, texel, sampledObject, floatCoordinate, biasFloat};
+                        emitImageOperands(sampleOperands, 2 /* Lod */, 4);
+                        Op(OpImageSampleExplicitLod, sampleOperands);
                     }
                     const std::uint32_t component = NewId();
                     Op(OpCompositeExtract, {m_imageVec4Element, component, texel,
@@ -3367,7 +3444,7 @@ private:
                 }
 
                 std::uint32_t levelId = m_imageZeroLod;
-                if (instruction.operands.size() == 3)
+                if (operandCount == 3)
                 {
                     const auto level = ValueId(function, instruction.operands[2]);
                     if (!level)
@@ -3378,8 +3455,10 @@ private:
                 }
 
                 const std::uint32_t texel = NewId();
-                Op(OpImageSampleExplicitLod, {m_imageVec4, texel, sampledObject, floatCoordinate,
-                                              2 /* Lod */, levelId});
+                std::vector<std::uint32_t> sampleOperands = {
+                    m_imageVec4, texel, sampledObject, floatCoordinate, levelId};
+                emitImageOperands(sampleOperands, 2 /* Lod */, 4);
+                Op(OpImageSampleExplicitLod, sampleOperands);
 
                 const std::uint32_t component = NewId();
                 Op(OpCompositeExtract, {m_imageVec4Element, component, texel,
@@ -4639,6 +4718,7 @@ private:
 
     const IL::Module& m_module;
     std::vector<std::uint32_t> m_words;
+    std::unordered_map<std::uint32_t, std::uint32_t> m_offsetConstants;
     std::vector<std::uint32_t> m_typeIds;
     std::vector<std::uint32_t> m_valueIds;
     std::unordered_map<std::uint64_t, std::uint32_t> m_constantIds;

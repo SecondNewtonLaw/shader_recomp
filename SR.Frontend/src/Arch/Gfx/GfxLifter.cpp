@@ -741,6 +741,9 @@ private:
             return {};
         case OperandKind::Vgpr:
             m_builder.Store(Slot(m_vgprSlots, destination.value, IL::RegisterClass::Vgpr), value, pc);
+            // Any other write ends the register's stated constant.
+            if (destination.value < m_vgprConstants.size())
+                m_vgprConstants[destination.value].reset();
             return {};
         default:
             return std::unexpected(LiftError("SR-GFX-LIFT-013", "instruction has no writable destination", pc));
@@ -2378,6 +2381,20 @@ private:
     // then size something SPIR-V requires to be a constant.
     std::array<std::optional<std::uint32_t>, 256> m_sgprConstants{};
 
+    // The same record for a vector register, together with the block its write
+    // was in: a constant is used only inside the block that stated it, because a
+    // value another path wrote cannot be read from here.
+    std::array<std::optional<std::uint32_t>, 256> m_vgprConstants{};
+    std::array<std::uint32_t, 256> m_vgprConstantLeader{};
+
+    [[nodiscard]] std::uint32_t LeaderForPc(std::uint32_t pc) const
+    {
+        const auto it = std::upper_bound(m_leaders.begin(), m_leaders.end(), pc);
+        if (it == m_leaders.begin())
+            return 0;
+        return *std::prev(it);
+    }
+
     [[nodiscard]] IL::TypeId F64Type() { return m_module.types.Float(IL::FloatFormat::F64); }
 
     [[nodiscard]] Result<IL::ValueId> ReadF64(const Operand& operand, std::uint32_t pc)
@@ -4014,6 +4031,34 @@ private:
     // VGPR pair holds the coordinates and DMASK selects the components. The
     // host binds the image the descriptor resolved to, so the translation
     // carries a descriptor-set binding rather than re-deriving the tiling.
+    // The _o forms read a packed (x, y) texel offset from their first address
+    // dword and take the coordinates from the dwords after it.
+    [[nodiscard]] static bool IsUserOffsetSample(Op op)
+    {
+        switch (op)
+        {
+        case Op::ImageSampleO:
+        case Op::ImageSampleLO:
+        case Op::ImageSampleLzO:
+        case Op::ImageSampleBO:
+        case Op::ImageSampleCO:
+        case Op::ImageSampleCLO:
+        case Op::ImageSampleCDO:
+        case Op::ImageSampleDO:
+        case Op::ImageSampleClO:
+        case Op::ImageSampleDClO:
+        case Op::ImageSampleBClO:
+        case Op::ImageSampleCClO:
+        case Op::ImageSampleCDClO:
+        case Op::ImageSampleCBO:
+        case Op::ImageSampleCBClO:
+        case Op::ImageSampleCLzO:
+            return true;
+        default:
+            return false;
+        }
+    }
+
     [[nodiscard]] Result<void> LiftImageAccess(const DecodedInstruction& instruction)
     {
         const auto atomicKind = [&instruction]() -> std::optional<IL::AtomicKind> {
@@ -4061,6 +4106,7 @@ private:
                                              instruction.pc));
         }
 
+        const bool userOffset = IsUserOffsetSample(instruction.op);
         if (instruction.op != Op::ImageLoad &&
             instruction.op != Op::ImageStore && instruction.op != Op::ImageSample &&
             instruction.op != Op::ImageSampleL && instruction.op != Op::ImageSampleLz &&
@@ -4068,7 +4114,8 @@ private:
             instruction.op != Op::ImageSampleCL && instruction.op != Op::ImageSampleCD &&
             instruction.op != Op::ImageSampleD &&
             instruction.op != Op::ImageGetResinfo &&
-            instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 && !atomicKind)
+            instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 && !userOffset &&
+            !atomicKind)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-090",
                                              std::string("image access is not translated yet: ") +
@@ -4117,7 +4164,7 @@ private:
                              instruction.op == Op::ImageSampleLz || instruction.op == Op::ImageSampleB ||
                              instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
                              instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
-                             instruction.op == Op::ImageGather4;
+                             instruction.op == Op::ImageGather4 || userOffset;
         // A comparison sample reads the depth surface through a comparison
         // sampler; the test ABI keeps those in their own banks.
         const bool compareSample = instruction.op == Op::ImageSampleC ||
@@ -4157,8 +4204,12 @@ private:
         if (vaddrOperand == nullptr)
             return std::unexpected(LiftError("SR-GFX-LIFT-092", "image access has no address", instruction.pc));
 
-        // 2D coordinates: x in the address VGPR, y in the next one.
-        const Operand xOperand = *vaddrOperand;
+        // 2D coordinates: x in the address VGPR, y in the next one. The _o
+        // forms put the packed user offset in that first dword, so everything
+        // moves up by one.
+        const std::uint32_t addressBase = userOffset ? 1u : 0u;
+        Operand xOperand = *vaddrOperand;
+        xOperand.value += addressBase;
         Operand yOperand = xOperand;
         ++yOperand.value;
         const auto x = ReadBits(xOperand, instruction.pc);
@@ -4249,14 +4300,48 @@ private:
             access.channel = static_cast<std::uint8_t>(gatherChannel);
             // The level and the bias occupy the same address dword; which one
             // it is travels with the access, not with the operand count.
-            access.sampleMode = instruction.op == Op::ImageSampleL   ? 1u
-                                : instruction.op == Op::ImageSampleD ? 2u
-                                : instruction.op == Op::ImageSampleB ? 3u
+            access.sampleMode = instruction.op == Op::ImageSampleL ||
+                                        instruction.op == Op::ImageSampleLO
+                                    ? 1u
+                                : instruction.op == Op::ImageSampleD ||
+                                          instruction.op == Op::ImageSampleDO
+                                    ? 2u
+                                : instruction.op == Op::ImageSampleB ||
+                                          instruction.op == Op::ImageSampleBO
+                                    ? 3u
                                 : instruction.op == Op::ImageSampleC ||
                                           instruction.op == Op::ImageSampleCL ||
-                                          instruction.op == Op::ImageSampleCD
+                                          instruction.op == Op::ImageSampleCD ||
+                                          instruction.op == Op::ImageSampleCO ||
+                                          instruction.op == Op::ImageSampleCLO ||
+                                          instruction.op == Op::ImageSampleCDO
                                       ? 4u
                                       : 0u;
+            if (userOffset)
+            {
+                // The offset comes from the first address dword: x in bits 0..7
+                // and y in 8..15, each signed. Only a value the same block stated
+                // as a constant can become a SPIR-V const-offset, and a device
+                // without ImageGatherExtended has no dynamic alternative.
+                const std::uint32_t offsetRegister = vaddrOperand->value;
+                const std::optional<std::uint32_t> stated =
+                    offsetRegister < m_vgprConstants.size() &&
+                            m_vgprConstantLeader[offsetRegister] == LeaderForPc(instruction.pc)
+                        ? m_vgprConstants[offsetRegister]
+                        : std::nullopt;
+                if (!stated)
+                {
+                    return std::unexpected(LiftError(
+                        "SR-GFX-LIFT-099",
+                        "the user offset of this sample is computed; only an offset the program states "
+                        "as a constant can be a SPIR-V const-offset",
+                        instruction.pc));
+                }
+                access.hasOffset = true;
+                access.offsetX = static_cast<std::int8_t>(static_cast<std::uint8_t>(*stated & 0xFFu));
+                access.offsetY =
+                    static_cast<std::int8_t>(static_cast<std::uint8_t>((*stated >> 8u) & 0xFFu));
+            }
             const IL::PayloadId payload = m_module.payloads.Add(access);
 
             // image_sample_lz asks for level zero, which is the level the
@@ -4266,14 +4351,15 @@ private:
                 instruction.op == Op::ImageSample || instruction.op == Op::ImageSampleLz ||
                 instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
                 instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
-                instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD)
+                instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
+                userOffset)
             {
                 std::vector<IL::ValueId> coordinates{*x, *y};
                 if (instruction.op == Op::ImageSampleD)
                 {
                     // The gradient pair follows the coordinate: dx.xy then
                     // dy.xy in the address registers.
-                    for (std::uint32_t index = 2; index < 6; ++index)
+                    for (std::uint32_t index = 2 + addressBase; index < 6 + addressBase; ++index)
                     {
                         Operand component = *vaddrOperand;
                         component.value += index;
@@ -4293,7 +4379,7 @@ private:
                     // device: with the two swapped the comparison follows the
                     // level instead of the reference).
                     Operand third = *vaddrOperand;
-                    third.value += 2;
+                    third.value += 2 + addressBase;
                     const auto thirdValue = ReadBits(third, instruction.pc);
                     if (!thirdValue)
                         return std::unexpected(thirdValue.error());
@@ -4302,7 +4388,7 @@ private:
                     if (instruction.op == Op::ImageSampleCL)
                     {
                         Operand fourth = *vaddrOperand;
-                        fourth.value += 3;
+                        fourth.value += 3 + addressBase;
                         const auto fourthValue = ReadBits(fourth, instruction.pc);
                         if (!fourthValue)
                             return std::unexpected(fourthValue.error());
@@ -4313,7 +4399,7 @@ private:
                     // sample uses.
                     if (instruction.op == Op::ImageSampleCD)
                     {
-                        for (std::uint32_t index = 3; index < 7; ++index)
+                        for (std::uint32_t index = 3 + addressBase; index < 7 + addressBase; ++index)
                         {
                             Operand component = *vaddrOperand;
                             component.value += index;
@@ -10565,7 +10651,17 @@ private:
             const auto value = ReadBits(instruction.operands[1], instruction.pc);
             if (!value)
                 return std::unexpected(value.error());
-            return WriteDest(instruction.operands[0], *value, instruction.pc);
+            if (const auto written = WriteDest(instruction.operands[0], *value, instruction.pc); !written)
+                return written;
+            // A move of a constant states one, and a sample's user offset can
+            // then become a const-offset instead of a computed value.
+            if (instruction.operands[0].kind == OperandKind::Vgpr &&
+                instruction.operands[0].value < m_vgprConstants.size())
+            {
+                m_vgprConstants[instruction.operands[0].value] = ConstantBitsOf(*value);
+                m_vgprConstantLeader[instruction.operands[0].value] = LeaderForPc(instruction.pc);
+            }
+            return {};
         }
         case Op::S_AddU32:
         case Op::S_AddI32:

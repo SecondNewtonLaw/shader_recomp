@@ -268,6 +268,17 @@ TypeId TypeTable::FindInt(std::uint8_t width, bool isSigned) const
     return InvalidType;
 }
 
+TypeId TypeTable::FindVector(TypeId element, std::uint32_t count) const
+{
+    for (std::size_t i = 0; i < m_types.size(); ++i)
+    {
+        const Type& type = m_types[i];
+        if (type.kind == TypeKind::Vector && type.element == element && type.count == count)
+            return static_cast<TypeId>(i);
+    }
+    return InvalidType;
+}
+
 TypeId TypeTable::FindFloat(FloatFormat format) const
 {
     for (std::size_t i = 0; i < m_types.size(); ++i)

@@ -304,6 +304,12 @@ struct ImageAccessDesc
     // How a sampled read uses its extra operands: 0 reads level zero, 1 takes an
     // explicit level, 2 takes a gradient pair (four operands) and 3 takes a bias.
     std::uint8_t sampleMode = 0;
+    // The constant (x, y) texel offset of the _o forms. SPIR-V states a
+    // const-offset as constant data, so a computed offset is refused rather than
+    // folded into the coordinates.
+    bool hasOffset = false;
+    std::int8_t offsetX = 0;
+    std::int8_t offsetY = 0;
     // The read-modify-write, when the access is an atomic.
     bool atomic = false;
     AtomicKind atomicKind = AtomicKind::Add;
