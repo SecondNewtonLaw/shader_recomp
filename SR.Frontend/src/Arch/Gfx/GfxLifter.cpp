@@ -7485,13 +7485,107 @@ private:
         return DsWriteDest(instruction, value);
     }
 
+    // The counters live far above the workgroup's own slots, so a fixture can
+    // read one back with a plain LDS load at the same byte offset.
+    static constexpr std::uint32_t kGwsCounterBase = 960u;
+
+    // A GDS instruction carries its data bits in the operand the table names
+    // `DsAddr`: `ds_gws_init v1 offset:0` decodes as dest:0 addr:1, so v1 - the
+    // register the assembler wrote as VDST - arrives there.
+    [[nodiscard]] Result<IL::ValueId> GwsData(const DecodedInstruction& instruction)
+    {
+        return DsData(instruction, OperandKind::DsAddr, false);
+    }
+
+    [[nodiscard]] Result<void> LiftDsGws(const DecodedInstruction& instruction)
+    {
+        if (instruction.op == Op::DsGwsBarrier)
+        {
+            return std::unexpected(LiftError(
+                "SR-GFX-LIFT-103",
+                "a wave barrier waits for a number of workgroups, which no workgroup-scope construct "
+                "can express",
+                instruction.pc));
+        }
+
+        const std::uint32_t resource = instruction.dsOffset0 & 0x3Fu;
+        const IL::ValueId index = m_builder.ConstantU32(kGwsCounterBase + resource);
+        const IL::ValueId zero = m_builder.ConstantU32(0);
+
+        switch (instruction.op)
+        {
+        case Op::DsGwsInit:
+        {
+            // The data register states the initial count.
+            const auto data = GwsData(instruction);
+            if (!data)
+                return std::unexpected(data.error());
+            const IL::ValueId guard = CurrentGuard(instruction.pc);
+            m_builder.IntrinsicVoid(IL::IntrinsicId::LocalStore, {index, *data}, IL::NoPayload,
+                                    instruction.pc);
+            ApplyGuard(instruction.pc, guard);
+            return {};
+        }
+        case Op::DsGwsSemaV:
+        case Op::DsGwsSemaBr:
+        case Op::DsGwsSemaP:
+        case Op::DsGwsSemaReleaseAll:
+        case Op::DsOrderedCount:
+        {
+            const IL::ValueId old = DsDword(instruction, index);
+            IL::ValueId next = old;
+            if (instruction.op == Op::DsGwsSemaReleaseAll)
+            {
+                next = zero;
+            }
+            else if (instruction.op == Op::DsGwsSemaP)
+            {
+                next = Bin(instruction, IL::BinaryOp::ISub, old, m_builder.ConstantU32(1));
+            }
+            else if (instruction.op == Op::DsGwsSemaV)
+            {
+                next = Bin(instruction, IL::BinaryOp::IAdd, old, m_builder.ConstantU32(1));
+            }
+            else if (instruction.op == Op::DsOrderedCount)
+            {
+                // The ordered counter adds the population of the execution mask,
+                // which the single-invocation model sees as one; the register
+                // the instruction names is the packer, not a count.
+                next = Bin(instruction, IL::BinaryOp::IAdd, old, m_builder.ConstantU32(1));
+            }
+            else
+            {
+                // A bulk release adds the delivered count from its data register.
+                const auto data = GwsData(instruction);
+                if (!data)
+                    return std::unexpected(data.error());
+                next = Bin(instruction, IL::BinaryOp::IAdd, old, *data);
+            }
+            const IL::ValueId guard = CurrentGuard(instruction.pc);
+            m_builder.IntrinsicVoid(IL::IntrinsicId::LocalStore, {index, next}, IL::NoPayload,
+                                    instruction.pc);
+            ApplyGuard(instruction.pc, guard);
+            if (instruction.op == Op::DsOrderedCount)
+                return DsWriteDest(instruction, old);
+            return {};
+        }
+        default:
+            return std::unexpected(LiftError("SR-GFX-LIFT-060",
+                                             std::string("GDS access is not modelled: ") +
+                                                 std::string(ToString(instruction.op)),
+                                             instruction.pc));
+        }
+    }
+
     [[nodiscard]] Result<void> LiftDs(const DecodedInstruction& instruction)
     {
+        // The GWS forms address a device-wide counter block. Only a workgroup's
+        // share of it can be modelled: the counters become dwords in the
+        // workgroup's own memory, so a program that relies on one workgroup
+        // meeting another is not preserved. A wave barrier is the case that
+        // cannot be approximated at all, and it is refused by name.
         if (instruction.dsGds)
-        {
-            return std::unexpected(
-                LiftError("SR-GFX-LIFT-060", "GDS addressing is not implemented", instruction.pc));
-        }
+            return LiftDsGws(instruction);
 
         switch (instruction.op)
         {

@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; `tests/software.ps1` executes 78 of them on SwiftShader with no failure (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; `tests/software.ps1` executes 79 of them on SwiftShader with no failure (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 942 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 942 of 1038 (of 1153), gfx1200 1561 of 1729 decoded (the
+   count beside it: gfx10 lifts 948 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 948 of 1038 (of 1153), gfx1200 1561 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). Two instructions have no SPIR-V equivalent and are
@@ -351,6 +351,23 @@ Each phase ends with something executable, not with a table entry.
    XML, and a software device can only execute the layout this backend emits, so
    it cannot establish what the hardware does. Measuring it needs the vendor
    device, which this work does not use.
+   The GWS forms (`ds_gws_init`, `_sema_v`, `_sema_br`, `_sema_p`,
+   `_sema_release_all`, `ds_ordered_count`) address a device-wide counter block
+   that no single workgroup owns. What lifts is the workgroup's share of it: each
+   resource becomes a dword in the workgroup's own memory at 960 + the resource
+   id, and the semaphore operations are a load, the arithmetic and a store on
+   that dword - so a program that relies on one workgroup meeting another is not
+   preserved, and the note says so rather than pretending otherwise.
+   `ds_gws_barrier` waits for a number of *workgroups*, which no workgroup-scope
+   construct expresses at all, and it refuses by name (`SR-GFX-LIFT-103`).
+   `gfx1030/gwsops` inits the counter, increments twice, decrements once, releases
+   five in bulk, clears it and then takes an ordered count: SwiftShader printed
+   6, 0, 1 and 0 for the four reads, the last being the value the ordered count
+   returned rather than the count it left. The decode needed one measurement to
+   get right: for GDS the data register arrives in the operand the table calls
+   `DsAddr` (a `ds_gws_init v1 offset:0` decodes as `dest:0 addr:1`), and
+   `ds_ordered_count` names its packer there instead of a count, which is why
+   reading it as one added the address - 3840 - to the counter.
    The sixteen `image_sample*_o` forms lift: the first address dword holds the
    texel offset (x in bits 0..7, y in 8..15, each signed) and the coordinates
    start one dword later. SPIR-V states a texel offset as *constant* data - the

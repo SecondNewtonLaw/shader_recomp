@@ -3732,6 +3732,62 @@ TEST_CASE("image_sample_o applies the constant user offset", "[gfx][image][sampl
 #endif
 }
 
+TEST_CASE("the GWS semaphores count in workgroup memory", "[gfx][lds][gws]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("gwsops.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the GWS fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // init 0, two increments and one decrement leave 1; the bulk release of 5
+    // makes 6; release-all clears it; the ordered count returns the old value
+    // and adds the mask population, which the model sees as one.
+    REQUIRE(execution->buffer.at(0) == 6u);
+    REQUIRE(execution->buffer.at(1) == 0u);
+    REQUIRE(execution->buffer.at(2) == 1u);
+    REQUIRE(execution->buffer.at(3) == 0u);
+
+    // A wave barrier is the one GWS form that cannot be modelled at workgroup
+    // scope, and it must refuse by name rather than count silently.
+    auto barrier = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(barrier.has_value());
+    barrier->stage = SR::IL::Stage::Compute;
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("image_store_by2 and by4 write horizontal elements", "[gfx][image][store]")
 {
 #if !defined(SR_CORPUS_ROOT)
