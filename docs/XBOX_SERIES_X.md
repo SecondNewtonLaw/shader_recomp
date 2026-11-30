@@ -549,6 +549,20 @@ Each phase ends with something executable, not with a table entry.
    unlifted: it reached the sample branch through the offset rule with no
    reference and mode zero, so it sampled like a plain offset sample. It takes the
    same path now.
+   `image_msaa_load` is refused with `SR-GFX-LIFT-107`, and the reason is a
+   measurement that stops short. The assembler settles its shape: `dim:2d_msaa`
+   is required (`dim:2d` is rejected with "invalid dim; must be MSAA type"), the
+   destination is one register per dmask bit - four for `dmask:0xf` - and the
+   address block is three dwords, since two are refused and four are refused. The
+   ISA description says the third dword is a "user-specified fragment ID", and
+   neither it nor the ISA XML says what that selects. SPIR-V reads one sample per
+   `OpImageRead`, chosen by its `Sample` operand, so the lift turns on that
+   question: if the dmask bits name the samples the dword is unused, and if the
+   dword names the sample the bits are something else. Guessing either way
+   samples the wrong texel when the other is right, and only a vendor driver or
+   the ISA operand description can settle it, so it is refused rather than
+   guessed. The refusal is keyed on the mnemonic so the coverage report keeps
+   counting it as unlifted.
    The clamp on a gradient sample is refused with `SR-GFX-LIFT-104`. The clamp
    is a ceiling on the level and SPIR-V states only a floor (`MinLod`); the
    implicit-level clamp forms still lift in a compute stage because the level

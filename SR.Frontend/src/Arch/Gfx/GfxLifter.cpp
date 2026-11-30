@@ -4342,6 +4342,26 @@ private:
                           instruction.pc));
         }
 
+        // image_msaa_load. The assembler pins its shape: `dim:2d_msaa` is
+        // required, the destination is one register per dmask bit (four for
+        // dmask 0xf), and the address block is three dwords. The ISA description
+        // says the third dword is a "user-specified fragment ID" and neither it
+        // nor the ISA XML says what that selects. SPIR-V reads one sample per
+        // OpImageRead, chosen by its Sample operand, so the mapping turns on that
+        // question: if the dmask bits are the samples the dword is unused, and if
+        // the dword is the sample the bits are something else. Either guess
+        // samples the wrong texel when the other is right, so the form is refused
+        // rather than guessed. The refusal is keyed on the mnemonic so the
+        // coverage report keeps counting it as unlifted.
+        if (mnemonic == "image_msaa_load")
+        {
+            return std::unexpected(LiftError(
+                "SR-GFX-LIFT-107",
+                "image_msaa_load names a fragment ID in its third address dword and this backend does not "
+                "know what it selects, so the per-sample mapping would be a guess",
+                instruction.pc));
+        }
+
         // A `_cl` on a sample whose gradients the program supplies cannot be
         // spelled. The clamp is a ceiling on the level and SPIR-V states only a
         // floor (MinLod). The implicit-level clamp lifts in a compute stage
