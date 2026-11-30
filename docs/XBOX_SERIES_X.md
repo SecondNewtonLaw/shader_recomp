@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 129 of 132 fixtures translated and accepted by the driver, three refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 68 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 130 of 132 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 69 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 948 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 948 of 1038 (of 1153), gfx1200 1561 of 1729 decoded (the
+   count beside it: gfx10 lifts 949 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 949 of 1038 (of 1153), gfx1200 1562 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). Two instructions have no SPIR-V equivalent and are
@@ -418,6 +418,15 @@ Each phase ends with something executable, not with a table entry.
    refused with `SR-GFX-LIFT-102`. `gfx1030/imagegather4cl` runs all four and
    SwiftShader printed 5, 6, 2, 1 at the origin, 6, 7, 3, 2 with the offset,
    1.0 four times for a reference below the depth and 0.0 for one above it.
+   `image_sample_cl` is the same clamp on a sample: the third address dword
+   bounds a level the implementation derives, a compute invocation derives level
+   zero, so the sample reads the texel at the origin exactly as a plain sample
+   does. `gfx1030/imagesamplecl` lifted and the RX 9060 XT printed 1.0 for it,
+   the texel at (0,0) of level zero; a stage that derives a level is refused with
+   `SR-GFX-LIFT-102`, as the clamped gather is. That removed one of the sweep's
+   three designed refusals: 130 of 132 fixtures are accepted now, with
+   `imageloadmip` (a storage image cannot name a level) and `mubufatomic` (a
+   typed access needs `--buffer-format`) left.
    A gather at a stated level or with a bias has no SPIR-V spelling at all: the
    validator rejects a `Lod` operand on a gather ("Image Operand Lod can only be
    used with ExplicitLod opcodes and OpImageFetch"), and a bias needs a

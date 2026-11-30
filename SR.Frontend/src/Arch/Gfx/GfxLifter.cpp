@@ -4240,6 +4240,21 @@ private:
                 instruction.pc));
         }
 
+        // `image_sample_cl` names a level clamp too, not a level: the clamp
+        // bounds a level the implementation derives, and a compute invocation
+        // derives level zero, so it cannot change the result there.
+        const bool clampSample = instruction.op == Op::ImageSampleCl ||
+                                 instruction.op == Op::ImageSampleClO;
+        if (clampSample && m_module.stage != IL::Stage::Compute)
+        {
+            return std::unexpected(
+                LiftError("SR-GFX-LIFT-102",
+                          std::string("a clamped sample maps only in a compute stage, where the level "
+                                      "clamp cannot apply: ") +
+                              std::string(ToString(instruction.op)),
+                          instruction.pc));
+        }
+
         // `_cl` names a level clamp, not a level. The clamp bounds a level the
         // implementation derives, and a compute invocation derives level zero,
         // so it cannot change the result there; a stage that derives a level
@@ -4422,7 +4437,8 @@ private:
             instruction.op != Op::ImageGather4C && instruction.op != Op::ImageGather4CLz &&
             instruction.op != Op::ImageGather4CO && instruction.op != Op::ImageGather4CLzO &&
             instruction.op != Op::ImageGather4Cl && instruction.op != Op::ImageGather4ClO &&
-            instruction.op != Op::ImageGather4CCl && instruction.op != Op::ImageGather4CClO && !userOffset &&
+            instruction.op != Op::ImageGather4CCl && instruction.op != Op::ImageGather4CClO &&
+            instruction.op != Op::ImageSampleCl && instruction.op != Op::ImageSampleClO && !userOffset &&
             !atomicKind)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-090",
@@ -4482,7 +4498,9 @@ private:
                              instruction.op == Op::ImageGather4Cl ||
                              instruction.op == Op::ImageGather4ClO ||
                              instruction.op == Op::ImageGather4CCl ||
-                             instruction.op == Op::ImageGather4CClO || userOffset;
+                             instruction.op == Op::ImageGather4CClO ||
+                             instruction.op == Op::ImageSampleCl ||
+                             instruction.op == Op::ImageSampleClO || userOffset;
         // A comparison sample reads the depth surface through a comparison
         // sampler; the test ABI keeps those in their own banks.
         const bool compareSample = instruction.op == Op::ImageSampleC ||
@@ -4702,7 +4720,7 @@ private:
                 instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
                 instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
                 instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
-                (userOffset && !gather))
+                (userOffset && !gather) || clampSample)
             {
                 std::vector<IL::ValueId> coordinates{*x, *y};
                 if (instruction.op == Op::ImageSampleD)

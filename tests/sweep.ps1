@@ -107,6 +107,7 @@ foreach ($case in $cases) {
         "gwsops" = @("--test-abi")
         "imagesampleb" = @("--test-abi", "--user-data-push", "12")
         "imagesamplec" = @("--test-abi", "--user-data-push", "12")
+        "imagesamplecl" = @("--test-abi", "--user-data-push", "12")
         "imagesampleclod" = @("--test-abi", "--user-data-push", "12")
         "imagesamplecd" = @("--test-abi", "--user-data-push", "12")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")
@@ -125,7 +126,7 @@ foreach ($case in $cases) {
 
     # Fixtures whose translation is expected to be refused today: they are
     # reported, not counted as failures.
-    $expectedRefusal = @("imageloadmip", "mubufatomic", "imagesamplecl")
+    $expectedRefusal = @("imageloadmip", "mubufatomic")
 
     Get-ChildItem $directory -Filter *.hsaco | Sort-Object Name | ForEach-Object {
         $name = $_.BaseName

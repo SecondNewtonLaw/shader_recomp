@@ -1,5 +1,8 @@
-; image_sample_cl clamps the level to a range the instruction carries, which
-; SPIR-V has no equivalent for, so it must refuse by name.
+; image_sample_cl carries a level clamp in its third address dword. The clamp
+; bounds a level the implementation derives, and a compute invocation derives
+; level zero, so the sample reads the texel at the origin exactly as a plain
+; sample does; a stage that derives a level would need the clamp, and there the
+; form is refused.
 .text
 .globl imagesamplecl
 imagesamplecl:

@@ -1920,34 +1920,6 @@ TEST_CASE("an explicit level reaches the sample", "[gfx][image]")
 #endif
 }
 
-TEST_CASE("a decoded image variant is refused by name", "[gfx][image]")
-{
-#if !defined(SR_CORPUS_ROOT)
-    SUCCEED("SR_CORPUS_ROOT is not defined");
-#else
-    const auto bytes = ReadFile(Fixture("imagesamplecl.hsaco"));
-    if (bytes.empty())
-    {
-        SUCCEED("the clamped sample fixture is not present");
-        return;
-    }
-
-    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
-    REQUIRE(shader.has_value());
-    shader->stage = SR::IL::Stage::Compute;
-
-    SR::Frontend::Gfx::LiftOptions options;
-    options.testAbi = true;
-    const auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
-    REQUIRE_FALSE(module.has_value());
-    REQUIRE(module.error().code == "SR-GFX-LIFT-090");
-    // The whole image table is decoded now, so a variant the model does not
-    // carry is named instead of being reported as an unknown opcode.
-    INFO(SR::ToString(module.error()));
-    REQUIRE(module.error().message.find("image_sample_cl") != std::string::npos);
-#endif
-}
-
 TEST_CASE("the flat table carries the byte, short, run and d16 forms", "[gfx][buffers]")
 {
 #if !defined(SR_CORPUS_ROOT)
@@ -3638,6 +3610,53 @@ TEST_CASE("image_gather4_o shifts the gathered footprint", "[gfx][image][gather]
         emissionError = SR::ToString(emission.error());
     INFO(emissionError);
     REQUIRE(emission.has_value());
+#endif
+}
+
+TEST_CASE("a clamped sample reads level zero", "[gfx][image][sample]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagesamplecl.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the clamped sample fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.images[(8ull << 40)] [0] = 0x3F800000u; // texel (0,0) = 1.0
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    REQUIRE(execution->buffer.at(0) == 0x3F800000u);
+
+    // A stage that derives a level would have to honour the clamp.
+    auto fragment = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(fragment.has_value());
+    fragment->stage = SR::IL::Stage::Fragment;
+    const auto refused = SR::Frontend::Gfx::Lift(*fragment, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    REQUIRE_FALSE(refused.has_value());
+    REQUIRE(refused.error().code == "SR-GFX-LIFT-102");
 #endif
 }
 
