@@ -4031,12 +4031,17 @@ private:
     // VGPR pair holds the coordinates and DMASK selects the components. The
     // host binds the image the descriptor resolved to, so the translation
     // carries a descriptor-set binding rather than re-deriving the tiling.
-    // The _o forms read a packed (x, y) texel offset from their first address
-    // dword and take the coordinates from the dwords after it.
+    // The lifted _o forms read a packed (x, y) texel offset from their first
+    // address dword and take the coordinates from the dwords after it. Only the
+    // forms this backend lifts are named here: an op that carried an offset the
+    // lift ignored would sample the wrong texel.
     [[nodiscard]] static bool IsUserOffsetSample(Op op)
     {
         switch (op)
         {
+        case Op::ImageGather4O:
+        case Op::ImageGather4LzO:
+            return true;
         case Op::ImageSampleO:
         case Op::ImageSampleLO:
         case Op::ImageSampleLzO:
@@ -4114,7 +4119,8 @@ private:
             instruction.op != Op::ImageSampleCL && instruction.op != Op::ImageSampleCD &&
             instruction.op != Op::ImageSampleD &&
             instruction.op != Op::ImageGetResinfo &&
-            instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 && !userOffset &&
+            instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 &&
+            instruction.op != Op::ImageGather4Lz && instruction.op != Op::ImageGather4LzO && !userOffset &&
             !atomicKind)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-090",
@@ -4164,7 +4170,9 @@ private:
                              instruction.op == Op::ImageSampleLz || instruction.op == Op::ImageSampleB ||
                              instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
                              instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
-                             instruction.op == Op::ImageGather4 || userOffset;
+                             instruction.op == Op::ImageGather4 ||
+                             instruction.op == Op::ImageGather4Lz ||
+                             instruction.op == Op::ImageGather4LzO || userOffset;
         // A comparison sample reads the depth surface through a comparison
         // sampler; the test ABI keeps those in their own banks.
         const bool compareSample = instruction.op == Op::ImageSampleC ||
@@ -4274,8 +4282,12 @@ private:
 
         // A gather4 writes four neighbouring texels regardless of the mask; the
         // mask names the channel that is gathered.
+        const bool gather = instruction.op == Op::ImageGather4 ||
+                            instruction.op == Op::ImageGather4Lz ||
+                            instruction.op == Op::ImageGather4LzO ||
+                            instruction.op == Op::ImageGather4O;
         std::uint32_t gatherChannel = 0;
-        if (instruction.op == Op::ImageGather4)
+        if (gather)
         {
             std::uint32_t mask = instruction.imageDmask & 0xFu;
             while (mask != 0 && (mask & 1u) == 0)
@@ -4287,7 +4299,7 @@ private:
 
         for (std::uint32_t component = 0; component < 4; ++component)
         {
-            if (instruction.op != Op::ImageGather4 && (instruction.imageDmask & (1u << component)) == 0)
+            if (!gather && (instruction.imageDmask & (1u << component)) == 0)
                 continue;
 
             IL::ImageAccessDesc access;
@@ -4352,7 +4364,7 @@ private:
                 instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
                 instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
                 instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
-                userOffset)
+                (userOffset && !gather))
             {
                 std::vector<IL::ValueId> coordinates{*x, *y};
                 if (instruction.op == Op::ImageSampleD)
@@ -4435,7 +4447,7 @@ private:
                 if (const auto written = WriteDest(destination, value, instruction.pc); !written)
                     return written;
             }
-            else if (instruction.op == Op::ImageGetLod || instruction.op == Op::ImageGather4)
+            else if (instruction.op == Op::ImageGetLod || gather)
             {
                 const IL::ValueId value = m_builder.IntrinsicValue(
                     m_module.types.U32(),

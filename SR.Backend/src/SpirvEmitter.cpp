@@ -504,7 +504,8 @@ public:
                 for (const IL::Instruction& instruction : block.body)
                 {
                     if (instruction.op != IL::Op::Intrinsic ||
-                        instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::ImageSample) ||
+                        (instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::ImageSample) &&
+                         instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::ImageGather)) ||
                         instruction.payload == IL::NoPayload)
                         continue;
                     const auto* access =
@@ -3196,7 +3197,20 @@ private:
             if (!channel)
                 return std::unexpected(channel.error());
             const std::uint32_t gathered = NewId();
-            Op(OpImageGather, {m_imageVec4, gathered, sampledObject, floatCoordinate, *channel});
+            if (access->hasOffset)
+            {
+                // A gather states its texel offset the same way a sample does:
+                // constant data named by ConstOffset.
+                const auto offset = OffsetConstant(access->offsetX, access->offsetY);
+                if (!offset)
+                    return std::unexpected(offset.error());
+                Op(OpImageGather, {m_imageVec4, gathered, sampledObject, floatCoordinate, *channel,
+                                   8u /* ConstOffset */, *offset});
+            }
+            else
+            {
+                Op(OpImageGather, {m_imageVec4, gathered, sampledObject, floatCoordinate, *channel});
+            }
             const std::uint32_t extracted = NewId();
             Op(OpCompositeExtract, {m_imageVec4Element, extracted, gathered,
                                     static_cast<std::uint32_t>(access->component & 3)});

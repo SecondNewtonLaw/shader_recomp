@@ -3259,6 +3259,98 @@ TEST_CASE("image_sample reads through a sampler binding", "[gfx][image][sample]"
 #endif
 }
 
+TEST_CASE("image_gather4_o shifts the gathered footprint", "[gfx][image][gather]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagegather4o.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the offset gather fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // One gather carries the offset (1, 0); the control beside it carries none.
+    std::vector<std::pair<int, int>> offsets;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageGather) ||
+                    instruction.payload == SR::IL::NoPayload)
+                    continue;
+                const auto* access =
+                    std::get_if<SR::IL::ImageAccessDesc>(&module->payloads.Get(instruction.payload));
+                REQUIRE(access != nullptr);
+                const std::pair<int, int> offset{access->hasOffset ? static_cast<int>(access->offsetX) : 0,
+                                                 access->hasOffset ? static_cast<int>(access->offsetY) : 0};
+                if (std::find(offsets.begin(), offsets.end(), offset) == offsets.end())
+                    offsets.push_back(offset);
+            }
+        }
+    }
+    REQUIRE(offsets.size() == 2u);
+    REQUIRE(offsets[0].first == 1);
+    REQUIRE(offsets[1].first == 0);
+
+    // The four-by-four image holds 1 + x + 4y in its red channel. The offset
+    // gather reads the footprint at (1,0), the control the one at (0,0); the
+    // register order is the one the hardware delivers, measured by the plain
+    // gather fixture.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.imageExtents[8] = {4, 4};
+    for (std::uint32_t y = 0; y < 4; ++y)
+    {
+        for (std::uint32_t x = 0; x < 4; ++x)
+        {
+            const std::uint64_t key = (8ull << 40) | (static_cast<std::uint64_t>(y) << 20) | x;
+            const std::uint32_t base = 1 + x + 4 * y;
+            executionOptions.images[key] = {base, base + 1, base + 2, base + 3};
+        }
+    }
+
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // Footprint at (1,0): (1,0)=2, (2,0)=3, (1,1)=6, (2,1)=7 in the hardware's
+    // register order; the control footprint at (0,0) gives 5, 6, 2, 1.
+    REQUIRE(execution->buffer.at(0) == 6u);
+    REQUIRE(execution->buffer.at(1) == 7u);
+    REQUIRE(execution->buffer.at(2) == 3u);
+    REQUIRE(execution->buffer.at(3) == 2u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("image_sample_o applies the constant user offset", "[gfx][image][sample]")
 {
 #if !defined(SR_CORPUS_ROOT)

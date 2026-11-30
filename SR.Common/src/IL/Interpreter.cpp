@@ -922,6 +922,11 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                             y *= static_cast<float>(extent->second[1]);
                         }
                     }
+                    if (image->hasOffset)
+                    {
+                        x += static_cast<float>(image->offsetX);
+                        y += static_cast<float>(image->offsetY);
+                    }
                     const auto baseX = static_cast<std::int32_t>(std::floor(x - 0.5f));
                     const auto baseY = static_cast<std::int32_t>(std::floor(y - 0.5f));
                     const auto texel = [&](std::int32_t tx, std::int32_t ty) -> std::uint32_t {
