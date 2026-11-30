@@ -3,37 +3,37 @@
     "gfx10": {
       "total": 1149,
       "decoded": 1038,
-      "lifted": 926,
+      "lifted": 930,
       "liftedIsUpperBound": true
     },
     "gfx1013": {
       "total": 1153,
       "decoded": 1038,
-      "lifted": 926,
+      "lifted": 930,
       "liftedIsUpperBound": true
     },
     "gfx1030": {
       "total": 1153,
       "decoded": 1038,
-      "lifted": 926,
+      "lifted": 930,
       "liftedIsUpperBound": true
     },
     "gfx1100": {
       "total": 1148,
       "decoded": 1131,
-      "lifted": 986,
+      "lifted": 990,
       "liftedIsUpperBound": true
     },
     "gfx1150": {
       "total": 1208,
       "decoded": 1131,
-      "lifted": 986,
+      "lifted": 990,
       "liftedIsUpperBound": true
     },
     "gfx1200": {
       "total": 1264,
       "decoded": 1729,
-      "lifted": 1537,
+      "lifted": 1541,
       "liftedIsUpperBound": true
     }
   },
@@ -41,7 +41,7 @@
     "OTHER": {
       "total": 481,
       "decoded": 213,
-      "lifted": 109
+      "lifted": 113
     },
     "VOP3": {
       "total": 326,

@@ -99,6 +99,7 @@ foreach ($case in $cases) {
         "imagesampleo" = @("--test-abi", "--user-data-push", "12")
         "imagegather4o" = @("--test-abi", "--user-data-push", "12")
         "imagegather4co" = @("--test-abi", "--user-data-push", "12")
+        "imagegather4cl" = @("--test-abi", "--user-data-push", "12")
         "imagesampleb" = @("--test-abi", "--user-data-push", "12")
         "imagesamplec" = @("--test-abi", "--user-data-push", "12")
         "imagesampleclod" = @("--test-abi", "--user-data-push", "12")

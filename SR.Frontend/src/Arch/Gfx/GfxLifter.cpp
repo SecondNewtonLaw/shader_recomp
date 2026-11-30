@@ -4043,6 +4043,8 @@ private:
         case Op::ImageGather4LzO:
         case Op::ImageGather4CO:
         case Op::ImageGather4CLzO:
+        case Op::ImageGather4ClO:
+        case Op::ImageGather4CClO:
             return true;
         case Op::ImageSampleO:
         case Op::ImageSampleLO:
@@ -4113,6 +4115,43 @@ private:
                                              instruction.pc));
         }
 
+        // A stated level or a bias on a gather has no SPIR-V spelling: the
+        // validator rejects a Lod operand on a gather, and a bias needs a
+        // derivative group a compute stage does not have. The forms are
+        // recognised by the tail of the mnemonic - `_l`, `_l_o` or a `_b`
+        // segment - because a clamp (`_cl`) and a level zero (`_lz`) do lift.
+        const std::string_view mnemonic = ToString(instruction.op);
+        const bool gathersAtALevel = mnemonic.size() > 2 &&
+                                     (mnemonic.compare(mnemonic.size() - 2, 2, "_l") == 0 ||
+                                      mnemonic.compare(mnemonic.size() - 4, 4, "_l_o") == 0);
+        const bool gathersWithBias = mnemonic.find("_b") != std::string::npos;
+        if (mnemonic.starts_with("image_gather") && (gathersAtALevel || gathersWithBias))
+        {
+            return std::unexpected(LiftError(
+                "SR-GFX-LIFT-101",
+                "SPIR-V has no gather at a stated level or with a bias: " +
+                    std::string(mnemonic),
+                instruction.pc));
+        }
+
+        // `_cl` names a level clamp, not a level. The clamp bounds a level the
+        // implementation derives, and a compute invocation derives level zero,
+        // so it cannot change the result there; a stage that derives a level
+        // would need it, and that form is refused instead.
+        const bool clampGather = instruction.op == Op::ImageGather4Cl ||
+                                 instruction.op == Op::ImageGather4ClO ||
+                                 instruction.op == Op::ImageGather4CCl ||
+                                 instruction.op == Op::ImageGather4CClO;
+        if (clampGather && m_module.stage != IL::Stage::Compute)
+        {
+            return std::unexpected(
+                LiftError("SR-GFX-LIFT-102",
+                          std::string("a clamped gather maps only in a compute stage, where the level "
+                                      "clamp cannot apply: ") +
+                              std::string(ToString(instruction.op)),
+                          instruction.pc));
+        }
+
         const bool userOffset = IsUserOffsetSample(instruction.op);
         if (instruction.op != Op::ImageLoad &&
             instruction.op != Op::ImageStore && instruction.op != Op::ImageSample &&
@@ -4124,7 +4163,9 @@ private:
             instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 &&
             instruction.op != Op::ImageGather4Lz && instruction.op != Op::ImageGather4LzO &&
             instruction.op != Op::ImageGather4C && instruction.op != Op::ImageGather4CLz &&
-            instruction.op != Op::ImageGather4CO && instruction.op != Op::ImageGather4CLzO && !userOffset &&
+            instruction.op != Op::ImageGather4CO && instruction.op != Op::ImageGather4CLzO &&
+            instruction.op != Op::ImageGather4Cl && instruction.op != Op::ImageGather4ClO &&
+            instruction.op != Op::ImageGather4CCl && instruction.op != Op::ImageGather4CClO && !userOffset &&
             !atomicKind)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-090",
@@ -4180,7 +4221,11 @@ private:
                              instruction.op == Op::ImageGather4C ||
                              instruction.op == Op::ImageGather4CLz ||
                              instruction.op == Op::ImageGather4CO ||
-                             instruction.op == Op::ImageGather4CLzO || userOffset;
+                             instruction.op == Op::ImageGather4CLzO ||
+                             instruction.op == Op::ImageGather4Cl ||
+                             instruction.op == Op::ImageGather4ClO ||
+                             instruction.op == Op::ImageGather4CCl ||
+                             instruction.op == Op::ImageGather4CClO || userOffset;
         // A comparison sample reads the depth surface through a comparison
         // sampler; the test ABI keeps those in their own banks.
         const bool compareSample = instruction.op == Op::ImageSampleC ||
@@ -4189,23 +4234,28 @@ private:
                                    instruction.op == Op::ImageGather4C ||
                                    instruction.op == Op::ImageGather4CLz ||
                                    instruction.op == Op::ImageGather4CO ||
-                                   instruction.op == Op::ImageGather4CLzO;
+                                   instruction.op == Op::ImageGather4CLzO ||
+                                   instruction.op == Op::ImageGather4CCl ||
+                                   instruction.op == Op::ImageGather4CClO;
         std::uint32_t binding = 0;
         for (std::size_t i = 0; i < m_imageBindings.size(); ++i)
         {
-            if (m_imageBindings[i].srsrc == srsrc && m_imageBindings[i].sampled == sampled)
+            if (m_imageBindings[i].srsrc == srsrc && m_imageBindings[i].sampled == sampled &&
+                m_imageBindings[i].compare == compareSample)
                 binding = m_imageBindings[i].binding;
         }
         if (binding == 0)
         {
             const std::uint32_t kindCount = static_cast<std::uint32_t>(std::count_if(
                 m_imageBindings.begin(), m_imageBindings.end(),
-                [sampled](const ImageBinding& entry) { return entry.sampled == sampled; }));
+                [sampled, compareSample](const ImageBinding& entry) {
+                    return entry.sampled == sampled && entry.compare == compareSample;
+                }));
             // The depth surface starts at 9, so its sampler bank is offset from
             // 9 rather than from the colour image's 8 - otherwise the sampler
             // would land on a binding the descriptor set does not have.
             binding = compareSample ? 9u + kindCount : (sampled ? 8u + kindCount : 1u + kindCount);
-            m_imageBindings.push_back(ImageBinding{srsrc, binding, sampled});
+            m_imageBindings.push_back(ImageBinding{srsrc, binding, sampled, compareSample});
         }
 
         const std::uint32_t samplerBinding =
@@ -4301,12 +4351,18 @@ private:
                             instruction.op == Op::ImageGather4C ||
                             instruction.op == Op::ImageGather4CLz ||
                             instruction.op == Op::ImageGather4CO ||
-                            instruction.op == Op::ImageGather4CLzO;
+                            instruction.op == Op::ImageGather4CLzO ||
+                            instruction.op == Op::ImageGather4Cl ||
+                            instruction.op == Op::ImageGather4ClO ||
+                            instruction.op == Op::ImageGather4CCl ||
+                            instruction.op == Op::ImageGather4CClO;
         // A depth-reference gather compares the reference against each texel.
         const bool compareGather = instruction.op == Op::ImageGather4C ||
                                    instruction.op == Op::ImageGather4CLz ||
                                    instruction.op == Op::ImageGather4CO ||
-                                   instruction.op == Op::ImageGather4CLzO;
+                                   instruction.op == Op::ImageGather4CLzO ||
+                                   instruction.op == Op::ImageGather4CCl ||
+                                   instruction.op == Op::ImageGather4CClO;
         std::uint32_t gatherChannel = 0;
         if (gather)
         {
@@ -12141,6 +12197,7 @@ private:
         std::uint32_t srsrc = 0;
         std::uint32_t binding = 0;
         bool sampled = false;
+        bool compare = false;
     };
     std::vector<ImageBinding> m_imageBindings;
     bool m_execMayBeFalse = false;

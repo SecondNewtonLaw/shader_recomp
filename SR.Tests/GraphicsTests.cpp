@@ -3259,6 +3259,127 @@ TEST_CASE("image_sample reads through a sampler binding", "[gfx][image][sample]"
 #endif
 }
 
+TEST_CASE("a clamped gather reads level zero", "[gfx][image][gather]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagegather4cl.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the clamped gather fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // Two of the four gathers compare (the depth bank) and two do not (the
+    // colour bank); two carry the offset dword. The clamp itself has no SPIR-V
+    // operand, because it bounds a level a compute invocation derives as zero.
+    std::size_t compared = 0;
+    std::size_t offset = 0;
+    std::size_t plain = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageGather) ||
+                    instruction.payload == SR::IL::NoPayload)
+                    continue;
+                const auto* access =
+                    std::get_if<SR::IL::ImageAccessDesc>(&module->payloads.Get(instruction.payload));
+                REQUIRE(access != nullptr);
+                if (access->sampleMode == 4u)
+                {
+                    REQUIRE(access->binding == 9u);
+                    REQUIRE(access->samplerBinding == 24u);
+                    ++compared;
+                }
+                else
+                {
+                    REQUIRE(access->binding == 8u);
+                    REQUIRE(access->samplerBinding == 16u);
+                    ++plain;
+                }
+                if (access->hasOffset)
+                    ++offset;
+            }
+        }
+    }
+    REQUIRE(compared == 8u); // two comparison gathers, four components each
+    REQUIRE(plain == 8u);    // two colour gathers
+    REQUIRE(offset == 8u);   // the two offset forms
+
+    // A stage that derives a level would have to honour the clamp, and the form
+    // is refused there rather than lifted as if the clamp did nothing.
+    auto fragment = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(fragment.has_value());
+    fragment->stage = SR::IL::Stage::Fragment;
+    const auto refused = SR::Frontend::Gfx::Lift(*fragment, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    REQUIRE_FALSE(refused.has_value());
+    REQUIRE(refused.error().code == "SR-GFX-LIFT-102");
+
+    // The colour image holds 1 + x + 4y and the depth surface 0.5 at level 0.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.imageExtents[8] = {4, 4};
+    executionOptions.imageExtents[9] = {4, 4};
+    for (std::uint32_t y = 0; y < 4; ++y)
+    {
+        for (std::uint32_t x = 0; x < 4; ++x)
+        {
+            const std::uint32_t base = 1 + x + 4 * y;
+            executionOptions.images[(8ull << 40) | (static_cast<std::uint64_t>(y) << 20) | x] = {
+                base, base + 1, base + 2, base + 3};
+            executionOptions.images[(9ull << 40) | (static_cast<std::uint64_t>(y) << 20) | x] = {
+                0x3F000000u, 0, 0, 0};
+        }
+    }
+
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // The footprint at (0,0) is 5, 6, 2, 1 and the one at (1,0) is 6, 7, 3, 2;
+    // the comparison gathers report 1.0 and 0.0 for references 0.4 and 0.6.
+    const std::array<std::uint32_t, 4> first = {5u, 6u, 2u, 1u};
+    const std::array<std::uint32_t, 4> second = {6u, 7u, 3u, 2u};
+    for (std::uint32_t component = 0; component < 4; ++component)
+        REQUIRE(execution->buffer.at(component) == first[component]);
+    for (std::uint32_t component = 0; component < 4; ++component)
+        REQUIRE(execution->buffer.at(4 + component) == second[component]);
+    for (std::uint32_t component = 0; component < 4; ++component)
+        REQUIRE(execution->buffer.at(8 + component) == 0x3F800000u);
+    for (std::uint32_t component = 0; component < 4; ++component)
+        REQUIRE(execution->buffer.at(12 + component) == 0u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a depth-reference gather compares each gathered texel", "[gfx][image][gather]")
 {
 #if !defined(SR_CORPUS_ROOT)

@@ -1497,50 +1497,85 @@ private:
         m_imageZeroLod = NewId();
         Op(OpConstant, {f32Id, m_imageZeroLod, 0});
 
+        // Two resources of the same kind share one type: Vulkan forbids
+        // duplicate non-aggregate type declarations, and a colour sampled image
+        // and a depth one have the same type.
+        std::uint32_t sampledTexture = 0;
+        std::uint32_t sampledImageType = 0;
+        std::uint32_t samplerType = 0;
+        std::uint32_t sampledPointer = 0;
+        std::uint32_t samplerPointer = 0;
+        std::unordered_map<std::uint32_t, std::uint32_t> storageTypes;
+        std::unordered_map<std::uint32_t, std::uint32_t> storagePointers;
+        std::unordered_map<std::uint32_t, std::uint32_t> texelPointerTypes;
+
         for (ImageResource& image : m_images)
         {
-            // A 2D storage image with a 32-bit float RGBA format: image_load and
-            // image_store map to OpImageRead and OpImageWrite without a sampler.
-            image.imageType = NewId();
             if (image.sampled)
             {
                 // A sampled image: read through a sampler with normalized
                 // float coordinates, format unknown until the view is bound.
-                Op(OpTypeImage, {image.imageType, *f32, 1 /* 2D */, 0 /* depth */, 0 /* arrayed */, 0 /* ms */,
-                                 1 /* sampled */, 0 /* unknown format */});
-                image.sampledImageType = NewId();
-                Op(OpTypeSampledImage, {image.sampledImageType, image.imageType});
-                image.samplerType = NewId();
-                Op(OpTypeSampler, {image.samplerType});
+                if (sampledTexture == 0)
+                {
+                    sampledTexture = NewId();
+                    Op(OpTypeImage, {sampledTexture, *f32, 1 /* 2D */, 0 /* depth */, 0 /* arrayed */,
+                                     0 /* ms */, 1 /* sampled */, 0 /* unknown format */});
+                    sampledImageType = NewId();
+                    Op(OpTypeSampledImage, {sampledImageType, sampledTexture});
+                    samplerType = NewId();
+                    Op(OpTypeSampler, {samplerType});
+                    sampledPointer = NewId();
+                    Op(OpTypePointer, {sampledPointer, 0 /* UniformConstant */, sampledTexture});
+                    samplerPointer = NewId();
+                    Op(OpTypePointer, {samplerPointer, 0 /* UniformConstant */, samplerType});
+                }
+                image.imageType = sampledTexture;
+                image.sampledImageType = sampledImageType;
+                image.samplerType = samplerType;
+                image.pointerType = sampledPointer;
+                image.samplerPointerType = samplerPointer;
+                continue;
             }
-            else if (image.atomicImage)
+
+            // A storage image is either a float surface read and written through
+            // OpImageRead/OpImageWrite, or an integer one an atomic addresses.
+            if (image.atomicImage && image.format == 0)
+                return std::unexpected(
+                    EmitError("SR-SPV-106", "an atomic image needs a declared format"));
+            const std::uint32_t key = image.atomicImage ? 0x10000u | image.format : 0u;
+            if (const auto it = storageTypes.find(key); it != storageTypes.end())
+            {
+                image.imageType = it->second;
+                image.pointerType = storagePointers.at(key);
+                if (image.atomicImage && image.format != 0)
+                {
+                    image.texelPointerType = texelPointerTypes.at(key);
+                }
+                continue;
+            }
+
+            image.imageType = NewId();
+            if (image.atomicImage)
             {
                 // An atomic needs an integer image, and the format is stated by
                 // the module rather than guessed: binding a view of another
                 // format is undefined and faults drivers.
-                if (image.format == 0)
-                    return std::unexpected(EmitError("SR-SPV-106",
-                                                     "an atomic image needs a declared format"));
                 Op(OpTypeImage, {image.imageType, *u32, 1 /* 2D */, 0 /* depth */, 0 /* arrayed */, 0 /* ms */,
                                  2 /* sampled */, image.format});
                 image.texelPointerType = NewId();
                 Op(OpTypePointer, {image.texelPointerType, 11 /* Image */, *u32});
+                texelPointerTypes.emplace(key, image.texelPointerType);
             }
             else
             {
-                // Sampled = 2 is Vulkan's storage image: read and written
-                // through OpImageRead/OpImageWrite without a sampler.
                 Op(OpTypeImage, {image.imageType, *f32, 1 /* 2D */, 0 /* depth */, 0 /* arrayed */, 0 /* ms */,
                                  2 /* sampled */, 1 /* Rgba32f */});
             }
 
             image.pointerType = NewId();
             Op(OpTypePointer, {image.pointerType, 0 /* UniformConstant */, image.imageType});
-            if (image.sampled)
-            {
-                image.samplerPointerType = NewId();
-                Op(OpTypePointer, {image.samplerPointerType, 0 /* UniformConstant */, image.samplerType});
-            }
+            storageTypes.emplace(key, image.imageType);
+            storagePointers.emplace(key, image.pointerType);
         }
 
         for (const ImageResource& image : m_images)

@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; `tests/software.ps1` executes 72 of them on SwiftShader with no failure (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; `tests/software.ps1` executes 73 of them on SwiftShader with no failure (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 926 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 926 of 1038 (of 1153), gfx1200 1537 of 1729 decoded (the
+   count beside it: gfx10 lifts 930 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 930 of 1038 (of 1153), gfx1200 1541 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). Two instructions have no SPIR-V equivalent and are
@@ -342,10 +342,24 @@ Each phase ends with something executable, not with a table entry.
    same eight words. A surface that is uniform per level cannot show the
    offset's effect, so the shifted-footprint evidence stays with
    `imagegather4o`.
-   The gather forms that also carry a level or a bias (`_l_o`, `_b_o` and their
-   combinations) still refuse with `SR-GFX-LIFT-090`, because `OpImageGather`
-   takes its `Lod` as a constant the lift does not yet fold and a bias needs a
-   derivative group a compute stage does not have.
+   `_cl` is a level *clamp*, not a level: it bounds a level the implementation
+   derives, and a compute invocation derives level zero, so the clamp cannot
+   change the result there. `image_gather4_cl`, `_cl_o`, `_c_cl` and `_c_cl_o`
+   therefore lift as their plain twins (with the offset and the depth reference
+   where they have them), and the same form in a stage that derives a level is
+   refused with `SR-GFX-LIFT-102`. `gfx1030/imagegather4cl` runs all four and
+   SwiftShader printed 5, 6, 2, 1 at the origin, 6, 7, 3, 2 with the offset,
+   1.0 four times for a reference below the depth and 0.0 for one above it.
+   A gather at a stated level or with a bias has no SPIR-V spelling at all: the
+   validator rejects a `Lod` operand on a gather ("Image Operand Lod can only be
+   used with ExplicitLod opcodes and OpImageFetch"), and a bias needs a
+   derivative group. Those twelve forms refuse with `SR-GFX-LIFT-101` and the
+   mnemonic, which is the whole of the gather family that SPIR-V cannot express.
+   Two assembler-level fixes came with them: the image binding identity now
+   carries the comparison, because one T# can name both a colour and a depth
+   surface and the depth bank is a different binding; and two images of the same
+   kind share one `OpTypeImage`, because Vulkan forbids duplicate non-aggregate
+   type declarations.
 
    The numbers say the lifter covers 86% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
