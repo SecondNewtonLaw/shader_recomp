@@ -3790,7 +3790,8 @@ private:
                                                 IL::ValueId address,
                                                 const Operand& data,
                                                 std::uint32_t components,
-                                                bool packedHalves = false)
+                                                bool packedHalves = false,
+                                                bool highHalf = false)
     {
         // A d16 source carries two halves per register: take the half and widen
         // it to the float the converter expects. An ordinary source names one
@@ -3807,7 +3808,7 @@ private:
             if (!bits)
                 return std::unexpected(bits.error());
             IL::ValueId half = *bits;
-            if (component % 2u != 0)
+            if (highHalf || component % 2u != 0)
                 half = Bin(instruction, IL::BinaryOp::LShr, half, m_builder.ConstantU32(16));
             return WidenHalf(instruction, half);
         };
@@ -4886,6 +4887,8 @@ private:
             return 4;
         case Op::BufferLoadD16FormatX:
         case Op::BufferStoreD16FormatX:
+        case Op::BufferLoadD16HiFormatX:
+        case Op::BufferStoreD16HiFormatX:
             return 1;
         case Op::BufferLoadD16FormatXy:
         case Op::BufferStoreD16FormatXy:
@@ -4909,14 +4912,24 @@ private:
         case Op::BufferLoadD16FormatXy:
         case Op::BufferLoadD16FormatXyz:
         case Op::BufferLoadD16FormatXyzw:
+        case Op::BufferLoadD16HiFormatX:
         case Op::BufferStoreD16FormatX:
         case Op::BufferStoreD16FormatXy:
         case Op::BufferStoreD16FormatXyz:
         case Op::BufferStoreD16FormatXyzw:
+        case Op::BufferStoreD16HiFormatX:
             return true;
         default:
             return false;
         }
+    }
+
+    // The `_d16_hi_x` pair reads or replaces the high half of one register and
+    // leaves the low half alone, so the component lands in the upper lane of a
+    // d16 destination instead of the lower one.
+    [[nodiscard]] static bool IsTypedD16High(Op op)
+    {
+        return op == Op::BufferLoadD16HiFormatX || op == Op::BufferStoreD16HiFormatX;
     }
 
     // A typed buffer access: the layout is descriptor data, so it comes from the
@@ -4925,7 +4938,8 @@ private:
     [[nodiscard]] Result<void> LiftTypedBuffer(const DecodedInstruction& instruction,
                                                std::uint32_t components,
                                                IL::ValueId address,
-                                               bool packedHalves = false)
+                                               bool packedHalves = false,
+                                               bool highHalf = false)
     {
         if (m_options.bufferFormat == 0)
             return std::unexpected(LiftError(
@@ -4955,10 +4969,11 @@ private:
                            instruction.op == Op::BufferStoreD16FormatX ||
                            instruction.op == Op::BufferStoreD16FormatXy ||
                            instruction.op == Op::BufferStoreD16FormatXyz ||
-                           instruction.op == Op::BufferStoreD16FormatXyzw;
+                           instruction.op == Op::BufferStoreD16FormatXyzw ||
+                           instruction.op == Op::BufferStoreD16HiFormatX;
         if (store)
             return StoreTypedBuffer(instruction, *format, address, instruction.operands[0], components,
-                                    packedHalves);
+                                    packedHalves, highHalf);
 
         const Operand& data0 = instruction.operands[0];
         // One load per dword: several components share it, and a module that
@@ -5007,12 +5022,11 @@ private:
             const auto current = ReadBits(registerSlot, instruction.pc);
             if (!current)
                 return std::unexpected(current.error());
+            const bool upperLane = highHalf || component % 2u != 0;
             const IL::ValueId placed =
-                component % 2u == 0
-                    ? wide
-                    : Bin(instruction, IL::BinaryOp::Shl, wide, m_builder.ConstantU32(16));
-            const IL::ValueId keep = component % 2u == 0 ? m_builder.ConstantU32(0xFFFF0000u)
-                                                         : m_builder.ConstantU32(0xFFFFu);
+                upperLane ? Bin(instruction, IL::BinaryOp::Shl, wide, m_builder.ConstantU32(16)) : wide;
+            const IL::ValueId keep = upperLane ? m_builder.ConstantU32(0xFFFFu)
+                                               : m_builder.ConstantU32(0xFFFF0000u);
             const IL::ValueId merged =
                 Bin(instruction, IL::BinaryOp::Or,
                     Bin(instruction, IL::BinaryOp::And, *current, keep), placed);
@@ -5260,6 +5274,8 @@ private:
         case Op::BufferStoreD16FormatXy:
         case Op::BufferStoreD16FormatXyz:
         case Op::BufferStoreD16FormatXyzw:
+        case Op::BufferLoadD16HiFormatX:
+        case Op::BufferStoreD16HiFormatX:
             // A typed access has no fixed width: its layout comes from the
             // descriptor and is resolved once the address is available.
             break;
@@ -5375,7 +5391,8 @@ private:
         const IL::ValueId access = ssboAbi ? byteOffset : sum;
 
         if (const std::uint32_t components = TypedBufferComponents(instruction.op); components != 0)
-            return LiftTypedBuffer(instruction, components, access, IsTypedD16(instruction.op));
+            return LiftTypedBuffer(instruction, components, access, IsTypedD16(instruction.op),
+                                   IsTypedD16High(instruction.op));
 
         if (const auto atomic = BufferAtomicShapeOf(instruction.op); atomic)
         {

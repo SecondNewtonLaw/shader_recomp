@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 132 of 134 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 70 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 133 of 135 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 70 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,11 +235,21 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 949 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 949 of 1038 (of 1153), gfx1200 1562 of 1729 decoded (the
+   count beside it: gfx10 lifts 960 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 960 of 1038 (of 1153), gfx1200 1581 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
-   the leading-bit count). Two instructions have no SPIR-V equivalent and are
+   the leading-bit count). The counting itself had to be fixed before those
+   numbers meant anything: a case body that only refuses used to be taken to run
+   until the *next case label anywhere in the file*, and the opcode switch sits
+   after the lift helpers, so a `default: return std::unexpected(...)` inside a
+   helper excluded everything written until the next label - up to 1625 lines,
+   across function boundaries. Eight `MTBUF` formats that `LiftMtbuf` handles and
+   `v_interp_mov_f32`, which `LiftInterp` handles, were counted as unlifted
+   because of it. A case body now ends at its own statement terminator, which
+   moved gfx1030 from 949 to 958 of 1038 without a line of lifter changing; the
+   two `_d16_hi_x` forms below are the only lift this turn added.
+   Two instructions have no SPIR-V equivalent and are
    emulated instead of refused: `v_cvt_pkrtz_f16_f32` truncates the sign-magnitude
    mantissa by hand (exponent rebias, saturation to infinity, flush of a magnitude
    below the smallest half normal to a signed zero) because no SPIR-V conversion
@@ -302,6 +312,15 @@ Each phase ends with something executable, not with a table entry.
    `gfx1030/typedbufd16` loads and stores the word 0x43004000 of a 16_16_FLOAT
    surface - 2.0 in the low half, 3.5 in the high - and requires the same word
    back from the load, from the surface after the store, and from the reload.
+   The `_d16_hi_x` pair differs only in which lane it touches:
+   `buffer_load_format_d16_hi_x` lifts component 0 into the *high* half of its
+   destination and leaves the low half as the destination already held it, and
+   `buffer_store_format_d16_hi_x` narrows the high half of its source.
+   `gfx1030/typedbufd16hi` writes 0x43004000 to its own surface word (so a
+   caller's seed does not decide the result), keeps 7 in the low half of the
+   destination, and requires 0x40000007 from the load, 0x00004000 from the
+   surface after the store and 0x00004000 from the reload - which is what the
+   interpreter reports and what the RX 9060 XT printed.
    Both halves of the conversion are emulated in 32-bit integer operations
    instead of `OpFConvert`, because a device that implements no 16-bit
    conversions aborts a module that uses them ("Unknown non-terminal instruction
@@ -437,7 +456,7 @@ Each phase ends with something executable, not with a table entry.
    the interpreter places both at zero. The RX 9060 XT accepted the pipeline and
    SwiftShader runs the module too. Coverage does not move for this op - the
    counting tool already credited `image_get_lod` while the lift refused it, so
-   949 stays 949 even though the behaviour changed.
+   the counter did not move when the behaviour changed.
    `image_sample_cl` is the same clamp on a sample: the third address dword
    bounds a level the implementation derives, a compute invocation derives level
    zero, so the sample reads the texel at the origin exactly as a plain sample

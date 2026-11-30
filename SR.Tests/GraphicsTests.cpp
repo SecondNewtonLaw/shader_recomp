@@ -1290,6 +1290,62 @@ TEST_CASE("a d16 typed access packs two halves per register", "[gfx][buffers]")
 #endif
 }
 
+TEST_CASE("a d16 high-half access replaces only the upper lane", "[gfx][buffers]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("typedbufd16hi.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the d16 high-half fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(5, 0u);
+    options.userDataFromPush = true;
+    options.bufferFormat = 29; // 16_16_FLOAT
+    options.bufferAbi = SR::Frontend::Gfx::LiftOptions::BufferAbi::Ssbo;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // The fixture writes 0x43004000 to the surface itself, so a caller's seed
+    // is overwritten: 2.0 in the low half, 3.5 in the high one. The high-half
+    // load must place that 2.0 beside the 7 already in the destination, and the
+    // high-half store must take the upper lane rather than the lower one.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.testBuffer[0] = 0xFFFFFFFFu;
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    REQUIRE(execution->buffer.at(0) == 0x43004000u);
+    REQUIRE(execution->buffer.at(1) == 0x40000007u);
+    REQUIRE(execution->buffer.at(2) == 0x00004000u);
+    REQUIRE(execution->buffer.at(3) == 0x00004000u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a typed MUBUF load converts through the stated format", "[gfx][buffers]")
 {
 #if !defined(SR_CORPUS_ROOT)

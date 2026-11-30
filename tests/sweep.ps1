@@ -76,6 +76,8 @@ foreach ($case in $cases) {
             "--buffer-abi", "ssbo")
         "typedbufd16" = @("--test-abi", "--user-data-push", "5", "--buffer-format", "29",
             "--buffer-abi", "ssbo")
+        "typedbufd16hi" = @("--test-abi", "--user-data-push", "5", "--buffer-format", "29",
+            "--buffer-abi", "ssbo")
         # The descriptor is supplied but its layout is not, so the refusal is the
         # one that asks for --buffer-format.
         "mubufatomic" = @("--test-abi", "--user-data-push", "5")
