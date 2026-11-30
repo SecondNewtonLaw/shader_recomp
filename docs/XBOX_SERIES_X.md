@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; `tests/software.ps1` executes 76 of them on SwiftShader with no failure (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; `tests/software.ps1` executes 77 of them on SwiftShader with no failure (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 938 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 938 of 1038 (of 1153), gfx1200 1557 of 1729 decoded (the
+   count beside it: gfx10 lifts 940 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 940 of 1038 (of 1153), gfx1200 1559 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). Two instructions have no SPIR-V equivalent and are
@@ -327,6 +327,16 @@ Each phase ends with something executable, not with a table entry.
    now decides, so 0x7E00 round trips as 0x7E00 and the payload survives. The
    device runs of 0x7E007E00, 0x7C007C00, 0x3C00C000, 0x7BFF4300 and 0x00005555
    all return their seed, and the interpreter test requires the same five.
+   `image_load_by2` and `image_load_by4` read two or four horizontal elements
+   from the base coordinate, one register each, so they lift as that many plain
+   storage-image reads at x, x + 1, ... - the pattern the ISA describes and
+   nothing more. Their fixtures are hand-encoded: the ROCm toolchain has no
+   mnemonic for either form (it prints the words back as `.long`), so the MIMG
+   opcode field, bits 25..18 of the first word, is patched by hand from a plain
+   `image_load` word. `gfx1030/imageloadby` reads four elements from (0,0) and
+   two from (1,0) out of the harness storage image, whose red channel holds 1, 2,
+   3 and 4 along row zero: SwiftShader printed 1.0, 2.0, 3.0, 4.0 and then 2.0
+   3.0, and the interpreter test requires the same six words.
    The `pck` family stays refused, and not for want of effort: its register
    packing (how many 8- or 16-bit components share a dword) is not in the ISA
    XML, and a software device can only execute the layout this backend emits, so

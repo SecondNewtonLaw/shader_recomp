@@ -4259,6 +4259,81 @@ private:
         }
 
         const bool userOffset = IsUserOffsetSample(instruction.op);
+        // `image_load_by2`/`by4` read two or four horizontal elements from the
+        // base coordinate, one register each. Nothing else about them differs
+        // from a plain load, so they are N loads at x, x + 1, ... .
+        const std::uint32_t horizontalElements = instruction.op == Op::ImageLoadBy2
+                                                     ? 2u
+                                                     : instruction.op == Op::ImageLoadBy4 ? 4u : 0u;
+        if (horizontalElements != 0)
+        {
+            const std::uint32_t srsrc = instruction.imageSrsrc;
+            if (static_cast<std::size_t>(srsrc) + 1 >= m_options.userData.size())
+            {
+                return std::unexpected(LiftError("SR-GFX-LIFT-091",
+                                                 "image descriptor s" + std::to_string(srsrc) +
+                                                     " is not in the user data",
+                                                 instruction.pc));
+            }
+            std::uint32_t binding = 0;
+            for (const ImageBinding& entry : m_imageBindings)
+            {
+                if (entry.srsrc == srsrc && !entry.sampled && !entry.compare)
+                    binding = entry.binding;
+            }
+            if (binding == 0)
+            {
+                const std::uint32_t kindCount = static_cast<std::uint32_t>(std::count_if(
+                    m_imageBindings.begin(), m_imageBindings.end(),
+                    [](const ImageBinding& entry) { return !entry.sampled && !entry.compare; }));
+                binding = 1u + kindCount;
+                m_imageBindings.push_back(ImageBinding{srsrc, binding, false, false});
+            }
+
+            const Operand* vaddrOperand =
+                instruction.operandCount > 1 ? &instruction.operands[1] : nullptr;
+            if (vaddrOperand == nullptr)
+                return std::unexpected(
+                    LiftError("SR-GFX-LIFT-092", "image access has no address", instruction.pc));
+            const auto x = ReadBits(*vaddrOperand, instruction.pc);
+            if (!x)
+                return std::unexpected(x.error());
+            Operand yOperand = *vaddrOperand;
+            ++yOperand.value;
+            const auto y = ReadBits(yOperand, instruction.pc);
+            if (!y)
+                return std::unexpected(y.error());
+
+            IL::ImageAccessDesc access;
+            access.set = 0;
+            access.binding = binding;
+            access.samplerBinding = 0;
+            access.component = 0;
+            access.dimensions = 2;
+            access.sampled = false;
+            const IL::PayloadId payload = m_module.payloads.Add(access);
+
+            const Operand& data = instruction.operands[0];
+            for (std::uint32_t element = 0; element < horizontalElements; ++element)
+            {
+                IL::ValueId elementX = *x;
+                if (element != 0)
+                    elementX = Bin(instruction, IL::BinaryOp::IAdd, *x,
+                                   m_builder.ConstantU32(element));
+                const IL::ValueId value = m_builder.IntrinsicValue(m_module.types.U32(),
+                                                                  IL::IntrinsicId::ImageLoad,
+                                                                  {elementX, *y},
+                                                                  payload,
+                                                                  instruction.pc,
+                                                                  false);
+                Operand destination = data;
+                destination.value += element;
+                if (const auto written = WriteDest(destination, value, instruction.pc); !written)
+                    return written;
+            }
+            return {};
+        }
+
         if (instruction.op != Op::ImageLoad &&
             instruction.op != Op::ImageStore && instruction.op != Op::ImageSample &&
             instruction.op != Op::ImageSampleL && instruction.op != Op::ImageSampleLz &&

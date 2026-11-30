@@ -3732,6 +3732,74 @@ TEST_CASE("image_sample_o applies the constant user offset", "[gfx][image][sampl
 #endif
 }
 
+TEST_CASE("image_load_by2 and by4 read horizontal elements", "[gfx][image][load]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imageloadby.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the horizontal-element fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(4, 0u);
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // Six loads: four elements from (0,0) and two from (1,0), all component 0
+    // of the storage binding.
+    std::size_t loads = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op == SR::IL::Op::Intrinsic &&
+                    instruction.subop == static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageLoad))
+                    ++loads;
+            }
+        }
+    }
+    REQUIRE(loads == 6u);
+
+    SR::IL::ExecutionOptions executionOptions;
+    for (std::uint32_t x = 0; x < 4; ++x)
+        executionOptions.images[(1ull << 40) | x] = {1 + x, 2 + x, 3 + x, 4 + x};
+
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    for (std::uint32_t element = 0; element < 4; ++element)
+        REQUIRE(execution->buffer.at(element) == 1 + element);
+    REQUIRE(execution->buffer.at(4) == 2u);
+    REQUIRE(execution->buffer.at(5) == 3u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("image_store round-trips a texel", "[gfx][image][store]")
 {
 #if !defined(SR_CORPUS_ROOT)
