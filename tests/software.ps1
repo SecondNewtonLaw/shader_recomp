@@ -81,8 +81,15 @@ $options = @{
 }
 
 $ran = 0
+$skipped = 0
 $unsupported = 0
 $failed = 0
+$supportScanner = Join-Path $root "tools/spirv_device_support.py"
+$python = (Get-Command python -ErrorAction SilentlyContinue)
+if ($null -eq $python) {
+    Write-Host "python is needed for the device-support scan; none is on PATH"
+    exit 1
+}
 foreach ($directory in (Get-ChildItem (Join-Path $here "corpus") -Directory | Sort-Object Name)) {
     foreach ($fixture in (Get-ChildItem $directory.FullName -Filter *.hsaco | Sort-Object Name)) {
         $name = $fixture.BaseName
@@ -94,12 +101,25 @@ foreach ($directory in (Get-ChildItem (Join-Path $here "corpus") -Directory | So
         if ($LASTEXITCODE -ne 0) {
             continue # refused by design or not translated; the sweep owns those
         }
+
+        # Ask the module before the device sees it. SwiftShader aborts the whole
+        # process on an instruction it does not implement, so a construct it lacks
+        # has to be recognised here rather than discovered by crashing.
+        $support = & $python.Source $supportScanner $module 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            $skipped++
+            Write-Host ("SKIP {0}/{1}: {2}" -f $directory.Name, $name, ($support -split "`n" | Select-Object -First 1))
+            continue
+        }
+
         $run = & $vkrun $module 4 2>&1
         $text = ($run | Out-String)
         if ($LASTEXITCODE -eq 0) {
             $ran++
         } elseif ($text -match "UNSUPPORTED|UNREACHABLE|Unsupported capability") {
             $unsupported++
+            $reason = ($text -split "`n" | Where-Object { $_ -match "UNREACHABLE|UNSUPPORTED" } | Select-Object -Last 1)
+            Write-Host ("DISPATCHED-UNSUPPORTED {0}/{1}: {2}" -f $directory.Name, $name, $reason)
         } else {
             $failed++
             Write-Host ("FAIL {0}/{1}: {2}" -f $directory.Name, $name, ($text -split "`n" | Select-Object -First 1))
@@ -108,5 +128,5 @@ foreach ($directory in (Get-ChildItem (Join-Path $here "corpus") -Directory | So
 }
 
 Write-Host ""
-Write-Host "software device: $ran modules executed, $unsupported unsupported by the device, $failed failed"
+Write-Host "software device: $ran modules executed, $skipped skipped (constructs this device lacks), $unsupported unsupported after dispatch, $failed failed"
 if ($failed -gt 0) { exit 1 }
