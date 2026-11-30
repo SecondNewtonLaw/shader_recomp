@@ -62,6 +62,7 @@ enum SpvOp : std::uint16_t
     OpImageQuerySize = 104,
     OpImageQueryLod = 105,
     OpImageGather = 96,
+    OpImageDrefGather = 97,
     OpAtomicExchange = 229,
     OpAtomicCompareExchange = 230,
     OpAtomicIIncrement = 232,
@@ -3196,16 +3197,44 @@ private:
             const auto channel = U32Constant(access->channel & 3);
             if (!channel)
                 return std::unexpected(channel.error());
-            const std::uint32_t gathered = NewId();
+            // A gather states its texel offset the same way a sample does:
+            // constant data named by ConstOffset, after the gathered channel
+            // because the channel precedes the image operands.
+            std::uint32_t offsetId = 0;
             if (access->hasOffset)
             {
-                // A gather states its texel offset the same way a sample does:
-                // constant data named by ConstOffset.
                 const auto offset = OffsetConstant(access->offsetX, access->offsetY);
                 if (!offset)
                     return std::unexpected(offset.error());
+                offsetId = *offset;
+            }
+
+            const std::uint32_t gathered = NewId();
+            if (access->sampleMode == 4u)
+            {
+                // A depth-reference gather compares one reference against each
+                // texel of the footprint and returns a scalar per texel.
+                const auto reference = ValueId(function, instruction.operands[2]);
+                if (!reference)
+                    return std::unexpected(
+                        EmitError("SR-SPV-129", "invalid gather depth reference", instruction.sourcePc));
+                const std::uint32_t referenceFloat = NewId();
+                Op(OpBitcast, {m_imageVec4Element, referenceFloat, *reference});
+                // The result is one component per gathered texel, so the same
+                // vector the plain gather returns.
+                std::vector<std::uint32_t> operands = {m_imageVec4,     gathered, sampledObject,
+                                                       floatCoordinate, referenceFloat};
+                if (offsetId != 0)
+                {
+                    operands.push_back(8u /* ConstOffset */);
+                    operands.push_back(offsetId);
+                }
+                Op(OpImageDrefGather, operands);
+            }
+            else if (offsetId != 0)
+            {
                 Op(OpImageGather, {m_imageVec4, gathered, sampledObject, floatCoordinate, *channel,
-                                   8u /* ConstOffset */, *offset});
+                                   8u /* ConstOffset */, offsetId});
             }
             else
             {

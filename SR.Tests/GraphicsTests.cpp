@@ -3259,6 +3259,103 @@ TEST_CASE("image_sample reads through a sampler binding", "[gfx][image][sample]"
 #endif
 }
 
+TEST_CASE("a depth-reference gather compares each gathered texel", "[gfx][image][gather]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagegather4co.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the depth-reference gather fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // Both gathers carry a depth reference, which is the third operand, and the
+    // offset (1, 0); the comparison sampler puts them on the depth binding and
+    // its own sampler bank.
+    std::size_t references = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageGather) ||
+                    instruction.payload == SR::IL::NoPayload)
+                    continue;
+                const auto* access =
+                    std::get_if<SR::IL::ImageAccessDesc>(&module->payloads.Get(instruction.payload));
+                REQUIRE(access != nullptr);
+                REQUIRE(access->sampleMode == 4u);
+                REQUIRE(access->hasOffset);
+                REQUIRE(access->offsetX == 1);
+                REQUIRE(access->offsetY == 0);
+                REQUIRE(access->binding == 9u);
+                REQUIRE(access->samplerBinding == 24u);
+                REQUIRE(instruction.operands.size() == 3u);
+                ++references;
+            }
+        }
+    }
+    REQUIRE(references == 8u); // four components per gather, two gathers
+
+    // The depth surface holds 0.5 at level 0, so a reference of 0.4 reports 1.0
+    // for every gathered texel and one of 0.6 reports 0.0.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.imageExtents[9] = {4, 4};
+    for (std::uint32_t y = 0; y < 4; ++y)
+    {
+        for (std::uint32_t x = 0; x < 4; ++x)
+        {
+            const std::uint64_t key = (9ull << 40) | (static_cast<std::uint64_t>(y) << 20) | x;
+            executionOptions.images[key] = {0x3F000000u, 0, 0, 0}; // 0.5
+        }
+    }
+
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    for (std::uint32_t component = 0; component < 4; ++component)
+    {
+        INFO("reference below the depth, component " << component);
+        REQUIRE(execution->buffer.at(component) == 0x3F800000u);
+    }
+    for (std::uint32_t component = 0; component < 4; ++component)
+    {
+        INFO("reference above the depth, component " << component);
+        REQUIRE(execution->buffer.at(4 + component) == 0u);
+    }
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("image_gather4_o shifts the gathered footprint", "[gfx][image][gather]")
 {
 #if !defined(SR_CORPUS_ROOT)

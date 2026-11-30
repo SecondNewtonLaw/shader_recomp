@@ -927,6 +927,14 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                         x += static_cast<float>(image->offsetX);
                         y += static_cast<float>(image->offsetY);
                     }
+                    // A depth-reference gather compares the reference against
+                    // each texel and returns one scalar per texel, which is what
+                    // the comparison sampler reports.
+                    const bool compare = image->sampleMode == 4u && instruction.operands.size() >= 3;
+                    float reference = 0.0f;
+                    if (compare)
+                        reference = std::bit_cast<float>(
+                            static_cast<std::uint32_t>(read(instruction.operands[2])));
                     const auto baseX = static_cast<std::int32_t>(std::floor(x - 0.5f));
                     const auto baseY = static_cast<std::int32_t>(std::floor(y - 0.5f));
                     const auto texel = [&](std::int32_t tx, std::int32_t ty) -> std::uint32_t {
@@ -935,10 +943,19 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                             ((static_cast<std::uint64_t>(ty) & 0xFFFFF) << 20) |
                             (static_cast<std::uint64_t>(tx) & 0xFFFFF);
                         const std::uint32_t channel = image->channel & 3;
+                        std::uint32_t texelBits = 0;
                         if (const auto written = result.images.find(key); written != result.images.end())
-                            return written->second[channel];
-                        const auto it = options.images.find(key);
-                        return it == options.images.end() ? 0 : it->second[channel];
+                            texelBits = written->second[channel];
+                        else if (const auto it = options.images.find(key); it != options.images.end())
+                            texelBits = it->second[channel];
+                        if (compare)
+                        {
+                            // "less": the comparison sampler reports 1.0 when the
+                            // reference is below the texel.
+                            const float depth = std::bit_cast<float>(texelBits);
+                            return std::bit_cast<std::uint32_t>(reference < depth ? 1.0f : 0.0f);
+                        }
+                        return texelBits;
                     };
                     // The data register order is the one the hardware delivers,
                     // measured on the RX 9060 XT: the two texels of the upper

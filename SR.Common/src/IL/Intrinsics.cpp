@@ -94,7 +94,8 @@ constexpr std::array<IntrinsicSpec, static_cast<std::size_t>(IntrinsicId::Count)
     Make(IntrinsicId::ImageSample, "image.sample", 2, 7, 1, 1, Effect::ReadMemory),
     Make(IntrinsicId::ImageQuerySize, "image.query-size", 0, 0, 1, 1, Effect::ReadMemory),
     Make(IntrinsicId::ImageQueryLod, "image.query-lod", 2, 2, 1, 1, Effect::ReadMemory),
-    Make(IntrinsicId::ImageGather, "image.gather", 2, 2, 1, 1, Effect::ReadMemory),
+    // A depth-reference gather adds the reference after the coordinates.
+    Make(IntrinsicId::ImageGather, "image.gather", 2, 3, 1, 1, Effect::ReadMemory),
     Make(IntrinsicId::EmitVertex, "geometry.emit-vertex", 0, 0, 0, 0, Effect::None),
     Make(IntrinsicId::EndPrimitive, "geometry.end-primitive", 0, 0, 0, 0, Effect::None),
     Make(IntrinsicId::GeometryStageStore, "geometry.stage-store", 2, 2, 0, 0, Effect::None),

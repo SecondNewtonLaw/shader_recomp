@@ -4041,6 +4041,8 @@ private:
         {
         case Op::ImageGather4O:
         case Op::ImageGather4LzO:
+        case Op::ImageGather4CO:
+        case Op::ImageGather4CLzO:
             return true;
         case Op::ImageSampleO:
         case Op::ImageSampleLO:
@@ -4120,7 +4122,9 @@ private:
             instruction.op != Op::ImageSampleD &&
             instruction.op != Op::ImageGetResinfo &&
             instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 &&
-            instruction.op != Op::ImageGather4Lz && instruction.op != Op::ImageGather4LzO && !userOffset &&
+            instruction.op != Op::ImageGather4Lz && instruction.op != Op::ImageGather4LzO &&
+            instruction.op != Op::ImageGather4C && instruction.op != Op::ImageGather4CLz &&
+            instruction.op != Op::ImageGather4CO && instruction.op != Op::ImageGather4CLzO && !userOffset &&
             !atomicKind)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-090",
@@ -4172,12 +4176,20 @@ private:
                              instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
                              instruction.op == Op::ImageGather4 ||
                              instruction.op == Op::ImageGather4Lz ||
-                             instruction.op == Op::ImageGather4LzO || userOffset;
+                             instruction.op == Op::ImageGather4LzO ||
+                             instruction.op == Op::ImageGather4C ||
+                             instruction.op == Op::ImageGather4CLz ||
+                             instruction.op == Op::ImageGather4CO ||
+                             instruction.op == Op::ImageGather4CLzO || userOffset;
         // A comparison sample reads the depth surface through a comparison
         // sampler; the test ABI keeps those in their own banks.
         const bool compareSample = instruction.op == Op::ImageSampleC ||
                                    instruction.op == Op::ImageSampleCL ||
-                                   instruction.op == Op::ImageSampleCD;
+                                   instruction.op == Op::ImageSampleCD ||
+                                   instruction.op == Op::ImageGather4C ||
+                                   instruction.op == Op::ImageGather4CLz ||
+                                   instruction.op == Op::ImageGather4CO ||
+                                   instruction.op == Op::ImageGather4CLzO;
         std::uint32_t binding = 0;
         for (std::size_t i = 0; i < m_imageBindings.size(); ++i)
         {
@@ -4285,7 +4297,16 @@ private:
         const bool gather = instruction.op == Op::ImageGather4 ||
                             instruction.op == Op::ImageGather4Lz ||
                             instruction.op == Op::ImageGather4LzO ||
-                            instruction.op == Op::ImageGather4O;
+                            instruction.op == Op::ImageGather4O ||
+                            instruction.op == Op::ImageGather4C ||
+                            instruction.op == Op::ImageGather4CLz ||
+                            instruction.op == Op::ImageGather4CO ||
+                            instruction.op == Op::ImageGather4CLzO;
+        // A depth-reference gather compares the reference against each texel.
+        const bool compareGather = instruction.op == Op::ImageGather4C ||
+                                   instruction.op == Op::ImageGather4CLz ||
+                                   instruction.op == Op::ImageGather4CO ||
+                                   instruction.op == Op::ImageGather4CLzO;
         std::uint32_t gatherChannel = 0;
         if (gather)
         {
@@ -4329,6 +4350,10 @@ private:
                                           instruction.op == Op::ImageSampleCDO
                                       ? 4u
                                       : 0u;
+            // A depth-reference gather is a comparison, which the payload
+            // states the same way a comparison sample does.
+            if (compareGather)
+                access.sampleMode = 4u;
             if (userOffset)
             {
                 // The offset comes from the first address dword: x in bits 0..7
@@ -4449,11 +4474,23 @@ private:
             }
             else if (instruction.op == Op::ImageGetLod || gather)
             {
+                std::vector<IL::ValueId> gatherOperands{*x, *y};
+                if (compareGather)
+                {
+                    // The depth reference follows the coordinate pair, after the
+                    // user offset dword when the form has one.
+                    Operand reference = *vaddrOperand;
+                    reference.value += 2 + addressBase;
+                    const auto value = ReadBits(reference, instruction.pc);
+                    if (!value)
+                        return std::unexpected(value.error());
+                    gatherOperands.push_back(*value);
+                }
                 const IL::ValueId value = m_builder.IntrinsicValue(
                     m_module.types.U32(),
                     instruction.op == Op::ImageGetLod ? IL::IntrinsicId::ImageQueryLod
                                                       : IL::IntrinsicId::ImageGather,
-                    {*x, *y},
+                    gatherOperands,
                     payload,
                     instruction.pc,
                     false);
