@@ -3809,12 +3809,7 @@ private:
             IL::ValueId half = *bits;
             if (component % 2u != 0)
                 half = Bin(instruction, IL::BinaryOp::LShr, half, m_builder.ConstantU32(16));
-            const IL::ValueId narrow =
-                m_builder.ConvertValue(m_module.types.Int(16, false), IL::ConvertOp::Trunc, half, false);
-            const IL::ValueId single = Bitcast(m_module.types.Float(IL::FloatFormat::F16), narrow);
-            const IL::ValueId wide =
-                m_builder.ConvertValue(m_module.types.F32(), IL::ConvertOp::FPExt, single, false);
-            return Bitcast(m_module.types.U32(), wide);
+            return WidenHalf(instruction, half);
         };
 
         if (format.elementBytes == 0u || format.elementBytes % 4u != 0u)
@@ -3909,18 +3904,7 @@ private:
                                                  "float buffer component of " + std::to_string(width) +
                                                      " bits is not modelled",
                                                  instruction.pc));
-            const IL::ValueId wide = Bitcast(f32, value);
-            const IL::ValueId half = m_builder.ConvertValue(m_module.types.Float(IL::FloatFormat::F16),
-                                                            IL::ConvertOp::FPTrunc, wide, false);
-            const IL::ValueId narrow = m_builder.Emit(m_module.types.Int(16, false),
-                                                      IL::Op::Bitcast,
-                                                      {},
-                                                      {half},
-                                                      {},
-                                                      IL::NoPayload,
-                                                      instruction.pc,
-                                                      static_cast<std::uint16_t>(instruction.op));
-            return m_builder.ConvertValue(u32, IL::ConvertOp::ZExt, narrow, false);
+            return NarrowHalf(instruction, value);
         }
 
         const bool signedValue =
@@ -3968,6 +3952,97 @@ private:
     // One format component's bits become the value the destination register
     // holds: the integer itself for the integer classes, the f32 bit pattern
     // for the float classes and their normalised forms.
+    // Half to single in 32-bit integer operations: the exponent is rebased and the
+    // ten mantissa bits moved into place, which is nine operations, with the
+    // subnormal and the non-finite cases selected after it. A subnormal half
+    // flushes to a signed zero, which is what the hardware does in its default
+    // denormal mode. The emulation exists because a software device implements
+    // neither 16-bit conversions nor ``OpFConvert``, and it needs no 16-bit type.
+    [[nodiscard]] IL::ValueId WidenHalf(const DecodedInstruction& instruction, IL::ValueId bits)
+    {
+        const IL::TypeId u32 = m_module.types.U32();
+        const IL::ValueId sign =
+            Bin(instruction, IL::BinaryOp::And,
+                Bin(instruction, IL::BinaryOp::Shl, bits, m_builder.ConstantU32(16)),
+                m_builder.ConstantU32(0x80000000u));
+        const IL::ValueId exponent =
+            Bin(instruction, IL::BinaryOp::And,
+                Bin(instruction, IL::BinaryOp::LShr, bits, m_builder.ConstantU32(10)),
+                m_builder.ConstantU32(0x1Fu));
+        const IL::ValueId mantissa =
+            Bin(instruction, IL::BinaryOp::And, bits, m_builder.ConstantU32(0x3FFu));
+        const IL::ValueId normal =
+            Bin(instruction, IL::BinaryOp::Or, sign,
+                Bin(instruction, IL::BinaryOp::Shl,
+                    Bin(instruction, IL::BinaryOp::IAdd, exponent, m_builder.ConstantU32(112u)),
+                    m_builder.ConstantU32(23)));
+        const IL::ValueId withMantissa =
+            Bin(instruction, IL::BinaryOp::Or, normal,
+                Bin(instruction, IL::BinaryOp::Shl, mantissa, m_builder.ConstantU32(13)));
+
+        const IL::ValueId nonFiniteExponent =
+            m_builder.CompareValue(IL::CompareOp::UEq, exponent, m_builder.ConstantU32(0x1Fu), false);
+        const IL::ValueId exponentZero =
+            m_builder.CompareValue(IL::CompareOp::UEq, exponent, m_builder.ConstantU32(0u), false);
+        const IL::ValueId infinity =
+            Bin(instruction, IL::BinaryOp::Or, sign, m_builder.ConstantU32(0x7F800000u));
+        const IL::ValueId nonFinite =
+            Bin(instruction, IL::BinaryOp::Or, infinity,
+                Bin(instruction, IL::BinaryOp::Shl, mantissa, m_builder.ConstantU32(13)));
+        IL::ValueId result = m_builder.SelectValue(u32, nonFiniteExponent, nonFinite, withMantissa, false);
+        result = m_builder.SelectValue(u32, exponentZero, sign, result, false);
+        return result;
+    }
+
+    // Single to half in 32-bit integer operations: eleven operations, rounding to
+    // nearest even. The rounded mantissa is added to the exponent field, so a
+    // carry out of it increments the exponent the way the conversion requires; a
+    // subnormal single flushes to a signed zero and an overflow saturates to an
+    // infinity.
+    [[nodiscard]] IL::ValueId NarrowHalf(const DecodedInstruction& instruction, IL::ValueId value)
+    {
+        const IL::TypeId u32 = m_module.types.U32();
+        const IL::ValueId bits = Bitcast(u32, value);
+        const IL::ValueId sign =
+            Bin(instruction, IL::BinaryOp::And,
+                Bin(instruction, IL::BinaryOp::LShr, bits, m_builder.ConstantU32(16)),
+                m_builder.ConstantU32(0x8000u));
+        const IL::ValueId exponent =
+            Bin(instruction, IL::BinaryOp::And,
+                Bin(instruction, IL::BinaryOp::LShr, bits, m_builder.ConstantU32(23)),
+                m_builder.ConstantU32(0xFFu));
+        const IL::ValueId mantissa =
+            Bin(instruction, IL::BinaryOp::And, bits, m_builder.ConstantU32(0x7FFFFFu));
+        // Half an ulp, minus one when the bit being kept is even: round to nearest
+        // even with a single add.
+        const IL::ValueId tie =
+            Bin(instruction, IL::BinaryOp::And,
+                Bin(instruction, IL::BinaryOp::LShr, mantissa, m_builder.ConstantU32(13)),
+                m_builder.ConstantU32(1u));
+        const IL::ValueId rounded =
+            Bin(instruction, IL::BinaryOp::LShr,
+                Bin(instruction, IL::BinaryOp::IAdd,
+                    Bin(instruction, IL::BinaryOp::IAdd, mantissa, m_builder.ConstantU32(0x0FFFu)),
+                    tie),
+                m_builder.ConstantU32(13));
+        const IL::ValueId biased =
+            Bin(instruction, IL::BinaryOp::ISub, exponent, m_builder.ConstantU32(112u));
+        const IL::ValueId packed =
+            Bin(instruction, IL::BinaryOp::Or, sign,
+                Bin(instruction, IL::BinaryOp::IAdd,
+                    Bin(instruction, IL::BinaryOp::Shl, biased, m_builder.ConstantU32(10)), rounded));
+
+        const IL::ValueId belowNormal =
+            m_builder.CompareValue(IL::CompareOp::ULe, exponent, m_builder.ConstantU32(112u), false);
+        const IL::ValueId overflows =
+            m_builder.CompareValue(IL::CompareOp::UGe, exponent, m_builder.ConstantU32(143u), false);
+        IL::ValueId result = m_builder.SelectValue(u32, belowNormal, sign, packed, false);
+        const IL::ValueId infinity =
+            Bin(instruction, IL::BinaryOp::Or, sign, m_builder.ConstantU32(0x7C00u));
+        result = m_builder.SelectValue(u32, overflows, infinity, result, false);
+        return result;
+    }
+
     [[nodiscard]] Result<IL::ValueId> ConvertBufferComponent(const DecodedInstruction& instruction,
                                                              const BufferFormatInfo& format,
                                                              IL::ValueId bits,
@@ -4010,13 +4085,7 @@ private:
                                                  "float buffer component of " + std::to_string(width) +
                                                      " bits is not modelled",
                                                  instruction.pc));
-            const IL::TypeId u16 = m_module.types.Int(16, false);
-            const IL::TypeId f16 = m_module.types.Float(IL::FloatFormat::F16);
-            const IL::ValueId narrowed = m_builder.ConvertValue(u16, IL::ConvertOp::Trunc, bits, false);
-            const IL::ValueId half =
-                m_builder.Emit(f16, IL::Op::Bitcast, {}, {narrowed}, {}, IL::NoPayload, instruction.pc,
-                               static_cast<std::uint16_t>(instruction.op));
-            return asBits(m_builder.ConvertValue(f32, IL::ConvertOp::FPExt, half, false));
+            return WidenHalf(instruction, bits);
         }
         case BufferFormatClass::UNorm:
         case BufferFormatClass::UScaled:
@@ -4751,12 +4820,7 @@ private:
             }
             // A d16 destination holds two halves per register: narrow the value,
             // then merge it into its lane and keep the other one.
-            const IL::ValueId half = m_builder.ConvertValue(
-                m_module.types.Float(IL::FloatFormat::F16), IL::ConvertOp::FPTrunc,
-                Bitcast(m_module.types.F32(), *converted), false);
-            const IL::ValueId halfBits = Bitcast(m_module.types.Int(16, false), half);
-            const IL::ValueId wide =
-                m_builder.ConvertValue(m_module.types.U32(), IL::ConvertOp::ZExt, halfBits, false);
+            const IL::ValueId wide = NarrowHalf(instruction, *converted);
             Operand registerSlot = data0;
             registerSlot.value += component / 2u;
             const auto current = ReadBits(registerSlot, instruction.pc);
