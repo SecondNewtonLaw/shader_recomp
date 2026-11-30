@@ -1,5 +1,7 @@
 // SR.VkRun: dispatch a compute shader with the test ABI (one storage buffer at
 // set 0, binding 0) and print the buffer contents.
+#include <cstdlib>
+#include <string_view>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -174,12 +176,58 @@ Device CreateDevice(VkInstance instance)
 
 } // namespace
 
+
+namespace
+{
+// The deprecated getenv is what the MSVC CRT flags under -Werror; _dupenv_s is
+// its replacement and only exists there.
+[[nodiscard]] std::string EnvironmentVariable(const char* name)
+{
+#if defined(_MSC_VER)
+    char* value = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&value, &length, name) != 0 || value == nullptr)
+        return {};
+    std::string result(value);
+    std::free(value);
+    return result;
+#else
+    const char* value = std::getenv(name);
+    return value == nullptr ? std::string{} : std::string(value);
+#endif
+}
+
+// This tool refuses to create a device on a vendor driver. A hung AMD driver
+// takes the applications sharing it down, and losing the whole desktop to a
+// shader probe is not a trade this repository makes: the software Vulkan
+// implementation runs every module these tools need. Point VK_ICD_FILENAMES (and
+// VK_DRIVER_FILES) at the SwiftShader manifest, as tests/software.ps1 does.
+[[nodiscard]] bool SoftwareDeviceRequested()
+{
+    std::string manifest = EnvironmentVariable("VK_DRIVER_FILES");
+    if (manifest.empty())
+        manifest = EnvironmentVariable("VK_ICD_FILENAMES");
+    if (manifest.empty())
+        return false;
+    const std::string_view name = manifest;
+    return name.find("swiftshader") != std::string_view::npos ||
+           name.find("SwiftShader") != std::string_view::npos ||
+           name.find("lvp_icd") != std::string_view::npos || name.find("warp") != std::string_view::npos;
+}
+} // namespace
 int main(int argc, char** argv)
 {
+    if (!SoftwareDeviceRequested())
+    {
+        std::cerr << "refusing to create a device: set VK_ICD_FILENAMES (and VK_DRIVER_FILES) to the "
+                     "software Vulkan manifest; this tool does not touch a vendor GPU\n";
+        return 3;
+    }
+
     if (argc < 2)
     {
         std::cerr << "usage: SR.VkRun <module.spv> [words] [--push d0,d1,...] [--vsharp N] [--init d0,d1,...] "
-                     "[--mesh] [--storage r32f] [--image-init d0,d1,...]\n";
+                     "[--mesh]\n";
         return 2;
     }
 
@@ -188,8 +236,6 @@ int main(int argc, char** argv)
     std::vector<std::uint32_t> initialValues(64, 0);
     std::uint32_t vsharpAt = 0xFFFFFFFFu;
     bool meshPipeline = false;
-    bool storageR32f = false;
-    std::vector<std::uint32_t> imageInitial(16, 0);
     int argumentStart = 2;
     for (int i = 2; i < argc; ++i)
     {
@@ -224,31 +270,6 @@ int main(int argc, char** argv)
             {
                 const std::size_t comma = text.find(',');
                 initialValues[slot++] = static_cast<std::uint32_t>(std::stoul(std::string(text.substr(0, comma)), nullptr, 0));
-                text = comma == std::string_view::npos ? std::string_view() : text.substr(comma + 1);
-            }
-            continue;
-        }
-        if (argument == "--storage" && i + 1 < argc)
-        {
-            const std::string_view name = argv[++i];
-            if (name == "r32f")
-                storageR32f = true;
-            else
-            {
-                std::cerr << "unknown storage image format '" << std::string(name) << "'\n";
-                return 1;
-            }
-            continue;
-        }
-        if (argument == "--image-init" && i + 1 < argc)
-        {
-            std::string_view text = argv[++i];
-            std::size_t slot = 0;
-            while (!text.empty() && slot < imageInitial.size())
-            {
-                const std::size_t comma = text.find(',');
-                imageInitial[slot++] =
-                    static_cast<std::uint32_t>(std::stoul(std::string(text.substr(0, comma)), nullptr, 0));
                 text = comma == std::string_view::npos ? std::string_view() : text.substr(comma + 1);
             }
             continue;
@@ -345,8 +366,17 @@ int main(int argc, char** argv)
     // operations on that memory, and buffer atomics are part of the language.
     VkMemoryRequirements requirements{};
     vkGetBufferMemoryRequirements(device.logical, buffer, &requirements);
+    // The buffer carries VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, so its
+    // memory must carry the matching allocation flag: without it the address
+    // vkGetBufferDeviceAddress returns is not one the driver promises to back,
+    // and every physical pointer the shader forms from it is undefined
+    // behaviour (VUID-vkBindBufferMemory-bufferDeviceAddress-03339).
+    VkMemoryAllocateFlagsInfo allocateFlags{};
+    allocateFlags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+    allocateFlags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
     VkMemoryAllocateInfo allocateInfo{};
     allocateInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    allocateInfo.pNext = &allocateFlags;
     allocateInfo.allocationSize = requirements.size;
     allocateInfo.memoryTypeIndex =
         findMemory(buffer, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
@@ -415,8 +445,16 @@ int main(int argc, char** argv)
     imageInfo.mipLevels = 2;
     imageInfo.arrayLayers = 1;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-    imageInfo.tiling = VK_IMAGE_TILING_LINEAR;
-    imageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    // Optimal tiling: a linear R32G32B32A32_SFLOAT reports a single mip level,
+    // so a two-level linear image is invalid (VUID-VkImageCreateInfo-mipLevels-02255).
+    // The pixels are uploaded from the staging buffer instead of mapped.
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    // Sampled and copied only. The storage surface the load/store fixtures use
+    // is a separate optimal-tiled image: a linear-tiled R32G32B32A32_SFLOAT has
+    // no STORAGE_IMAGE format feature (VUID-VkImageViewCreateInfo-usage-02275),
+    // so binding this one as a storage image was undefined behaviour.
+    imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     VkImage image = VK_NULL_HANDLE;
@@ -433,9 +471,9 @@ int main(int argc, char** argv)
     bool imageMemoryFound = false;
     for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i)
     {
-        const bool hostVisible = (memoryProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
-        const bool coherent = (memoryProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
-        if ((imageRequirements.memoryTypeBits & (1u << i)) != 0 && hostVisible && coherent)
+        // Optimal tiling needs no host mapping: the pixels are copied in.
+        if ((imageRequirements.memoryTypeBits & (1u << i)) != 0 &&
+            (memoryProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0)
         {
             imageMemoryType = i;
             imageMemoryFound = true;
@@ -458,21 +496,19 @@ int main(int argc, char** argv)
     }
     vkBindImageMemory(device.logical, image, imageMemory, 0);
 
-    void* imageMapped = nullptr;
-    vkMapMemory(device.logical, imageMemory, 0, VK_WHOLE_SIZE, 0, &imageMapped);
+    // The two levels' pixels ride in the staging buffer after the shader's
+    // initial words, and a buffer-to-image copy delivers them: level 0 holds
+    // 1..16 by texel and level 1 holds 101..104.
+    const std::size_t level0Offset = 2048;
+    const std::size_t level1Offset = level0Offset + imageExtent * imageExtent * 16;
     {
-        auto* base = static_cast<std::uint8_t*>(imageMapped);
-        const auto fill = [&](std::uint32_t level, std::uint32_t extent, float first) {
-            VkImageSubresource subresource{VK_IMAGE_ASPECT_COLOR_BIT, level, 0};
-            VkSubresourceLayout layout{};
-            vkGetImageSubresourceLayout(device.logical, image, &subresource, &layout);
+        const auto fill = [&](std::size_t offset, std::uint32_t extent, float first) {
+            auto* base = static_cast<std::uint8_t*>(mapped) + offset;
             for (std::uint32_t y = 0; y < extent; ++y)
             {
                 for (std::uint32_t x = 0; x < extent; ++x)
                 {
-                    auto* texel = reinterpret_cast<float*>(base + layout.offset +
-                                                           static_cast<std::size_t>(y) * layout.rowPitch +
-                                                           static_cast<std::size_t>(x) * 16);
+                    auto* texel = reinterpret_cast<float*>(base + (static_cast<std::size_t>(y) * extent + x) * 16);
                     texel[0] = first + static_cast<float>(x + y * extent);
                     texel[1] = texel[0] + 1.0f;
                     texel[2] = texel[0] + 2.0f;
@@ -480,8 +516,8 @@ int main(int argc, char** argv)
                 }
             }
         };
-        fill(0, imageExtent, 1.0f);
-        fill(1, imageExtent / 2, 101.0f);
+        fill(level0Offset, imageExtent, 1.0f);
+        fill(level1Offset, imageExtent / 2, 101.0f);
     }
 
     // A compare sampler needs a surface whose format supports depth comparison,
@@ -498,7 +534,10 @@ int main(int argc, char** argv)
     depthInfo.arrayLayers = 1;
     depthInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     depthInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-    depthInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    // DEPTH_STENCIL_ATTACHMENT is what makes VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+    // a legal layout for this image (VUID-VkImageMemoryBarrier-oldLayout-01210).
+    depthInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     depthInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImage depthImage = VK_NULL_HANDLE;
     if (vkCreateImage(device.logical, &depthInfo, nullptr, &depthImage) != VK_SUCCESS)
@@ -560,85 +599,67 @@ int main(int argc, char** argv)
     VkImageView imageView = VK_NULL_HANDLE;
     vkCreateImageView(device.logical, &imageViewInfo, nullptr, &imageView);
 
-    // A storage surface for the fixtures that write through a storage image:
-    // R32_SFLOAT, because an image atomic needs a view whose format reports the
-    // storage-atomic feature and that is the R32 family. Linear and host visible
-    // so the dispatch's effect can be read without a copy pass.
+    // The storage surface the load/store fixtures write through: a separate
+    // optimal-tiled image, because the linear colour one has no storage format
+    // feature. Device local, single level, cleared to zero on the device.
+    VkImageCreateInfo storageInfo{};
+    storageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    storageInfo.imageType = VK_IMAGE_TYPE_2D;
+    storageInfo.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    storageInfo.extent = {imageExtent, imageExtent, 1};
+    storageInfo.mipLevels = 1;
+    storageInfo.arrayLayers = 1;
+    storageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    storageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    storageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    storageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImage storageImage = VK_NULL_HANDLE;
-    VkDeviceMemory storageMemory = VK_NULL_HANDLE;
-    VkImageView storageView = VK_NULL_HANDLE;
-    void* storageMapped = nullptr;
-    if (storageR32f)
+    if (vkCreateImage(device.logical, &storageInfo, nullptr, &storageImage) != VK_SUCCESS)
     {
-        VkImageCreateInfo storageInfo = imageInfo;
-        storageInfo.format = VK_FORMAT_R32_SFLOAT;
-        storageInfo.mipLevels = 1;
-        storageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        if (vkCreateImage(device.logical, &storageInfo, nullptr, &storageImage) != VK_SUCCESS)
-        {
-            std::cerr << "cannot create the storage image\n";
-            return 1;
-        }
+        std::cerr << "cannot create the storage image\n";
+        return 1;
+    }
 
-        VkMemoryRequirements storageRequirements{};
-        vkGetImageMemoryRequirements(device.logical, storageImage, &storageRequirements);
-        std::uint32_t storageMemoryType = 0xFFFFFFFFu;
-        for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i)
+    VkMemoryRequirements storageRequirements{};
+    vkGetImageMemoryRequirements(device.logical, storageImage, &storageRequirements);
+    std::uint32_t storageMemoryType = 0xFFFFFFFFu;
+    for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i)
+    {
+        if ((storageRequirements.memoryTypeBits & (1u << i)) != 0 &&
+            (memoryProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0)
         {
-            const VkMemoryPropertyFlags flags = memoryProperties.memoryTypes[i].propertyFlags;
-            const VkMemoryPropertyFlags wanted =
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            if ((storageRequirements.memoryTypeBits & (1u << i)) != 0 && (flags & wanted) == wanted)
-            {
-                storageMemoryType = i;
-                break;
-            }
+            storageMemoryType = i;
+            break;
         }
-        if (storageMemoryType == 0xFFFFFFFFu)
-        {
-            std::cerr << "no host-visible memory type for the storage image\n";
-            return 1;
-        }
+    }
+    if (storageMemoryType == 0xFFFFFFFFu)
+    {
+        std::cerr << "no device-local memory type for the storage image\n";
+        return 1;
+    }
+    VkMemoryAllocateInfo storageAllocate{};
+    storageAllocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    storageAllocate.allocationSize = storageRequirements.size;
+    storageAllocate.memoryTypeIndex = storageMemoryType;
+    VkDeviceMemory storageMemory = VK_NULL_HANDLE;
+    if (vkAllocateMemory(device.logical, &storageAllocate, nullptr, &storageMemory) != VK_SUCCESS)
+    {
+        std::cerr << "cannot allocate the storage image\n";
+        return 1;
+    }
+    vkBindImageMemory(device.logical, storageImage, storageMemory, 0);
 
-        VkMemoryAllocateInfo storageAllocate{};
-        storageAllocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        storageAllocate.allocationSize = storageRequirements.size;
-        storageAllocate.memoryTypeIndex = storageMemoryType;
-        if (vkAllocateMemory(device.logical, &storageAllocate, nullptr, &storageMemory) != VK_SUCCESS)
-        {
-            std::cerr << "cannot allocate the storage image\n";
-            return 1;
-        }
-        vkBindImageMemory(device.logical, storageImage, storageMemory, 0);
-
-        vkMapMemory(device.logical, storageMemory, 0, VK_WHOLE_SIZE, 0, &storageMapped);
-        VkImageSubresource storageSubresource{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
-        VkSubresourceLayout storageLayout{};
-        vkGetImageSubresourceLayout(device.logical, storageImage, &storageSubresource, &storageLayout);
-        auto* storageBase = static_cast<std::uint8_t*>(storageMapped);
-        for (std::uint32_t y = 0; y < imageExtent; ++y)
-        {
-            for (std::uint32_t x = 0; x < imageExtent; ++x)
-            {
-                auto* texel = reinterpret_cast<std::uint32_t*>(
-                    storageBase + storageLayout.offset + static_cast<std::size_t>(y) * storageLayout.rowPitch +
-                    static_cast<std::size_t>(x) * 4);
-                *texel = imageInitial[y * imageExtent + x];
-            }
-        }
-
-        VkImageViewCreateInfo storageViewInfo{};
-        storageViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        storageViewInfo.image = storageImage;
-        storageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        storageViewInfo.format = VK_FORMAT_R32_SFLOAT;
-        storageViewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vkCreateImageView(device.logical, &storageViewInfo, nullptr, &storageView) != VK_SUCCESS)
-        {
-            std::cerr << "cannot create the storage view\n";
-            return 1;
-        }
+    VkImageViewCreateInfo storageViewInfo{};
+    storageViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    storageViewInfo.image = storageImage;
+    storageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    storageViewInfo.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    storageViewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageView storageView = VK_NULL_HANDLE;
+    if (vkCreateImageView(device.logical, &storageViewInfo, nullptr, &storageView) != VK_SUCCESS)
+    {
+        std::cerr << "cannot create the storage view\n";
+        return 1;
     }
 
     VkDescriptorSetLayoutBinding binding{};
@@ -728,7 +749,7 @@ int main(int argc, char** argv)
     write.pBufferInfo = &bufferDescriptor;
 
     VkDescriptorImageInfo imageDescriptor{};
-    imageDescriptor.imageView = storageR32f ? storageView : imageView;
+    imageDescriptor.imageView = storageView;
     imageDescriptor.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
     VkWriteDescriptorSet imageWrite{};
@@ -943,18 +964,42 @@ int main(int argc, char** argv)
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, shaderStageMask, 0, 0, nullptr, 1, &toShader,
                          0, nullptr);
 
+    VkImageMemoryBarrier imageToTransfer{};
+    imageToTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    imageToTransfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    imageToTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    imageToTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    imageToTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    imageToTransfer.image = image;
+    imageToTransfer.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 2, 0, 1};
+    imageToTransfer.srcAccessMask = 0;
+    imageToTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &imageToTransfer);
+
+    VkBufferImageCopy levelCopies[2]{};
+    levelCopies[0].bufferOffset = level0Offset;
+    levelCopies[0].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    levelCopies[0].imageExtent = {imageExtent, imageExtent, 1};
+    levelCopies[1].bufferOffset = level1Offset;
+    levelCopies[1].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1};
+    levelCopies[1].imageExtent = {imageExtent / 2, imageExtent / 2, 1};
+    vkCmdCopyBufferToImage(command, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, levelCopies);
+
     VkImageMemoryBarrier toGeneral{};
     toGeneral.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    toGeneral.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    toGeneral.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     toGeneral.newLayout = VK_IMAGE_LAYOUT_GENERAL;
     toGeneral.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     toGeneral.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     toGeneral.image = image;
-    toGeneral.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    toGeneral.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+    // Both levels: the view covers two, and a level left UNDEFINED while a
+    // descriptor reads it is an error (VUID-vkCmdDraw-None-09600).
+    toGeneral.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 2, 0, 1};
+    toGeneral.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     toGeneral.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(command,
-                         VK_PIPELINE_STAGE_HOST_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,
                          meshPipeline ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT
                                       : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          0,
@@ -964,23 +1009,40 @@ int main(int argc, char** argv)
                          nullptr,
                          1,
                          &toGeneral);
-    if (storageR32f)
-    {
-        VkImageMemoryBarrier storageToGeneral = toGeneral;
-        storageToGeneral.image = storageImage;
-        storageToGeneral.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdPipelineBarrier(command,
-                             VK_PIPELINE_STAGE_HOST_BIT,
-                             meshPipeline ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT
-                                          : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0,
-                             0,
-                             nullptr,
-                             0,
-                             nullptr,
-                             1,
-                             &storageToGeneral);
-    }
+    VkImageMemoryBarrier storageToClear = toGeneral;
+    storageToClear.image = storageImage;
+    storageToClear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    storageToClear.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    storageToClear.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    storageToClear.srcAccessMask = 0;
+    storageToClear.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 1, &storageToClear);
+
+    VkClearColorValue storageClear{};
+    const VkImageSubresourceRange storageRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(command, storageImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &storageClear, 1,
+                         &storageRange);
+
+    VkImageMemoryBarrier storageToShader = toGeneral;
+    storageToShader.image = storageImage;
+    storageToShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    storageToShader.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    storageToShader.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    storageToShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    storageToShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(command,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         meshPipeline ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT
+                                      : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0,
+                         0,
+                         nullptr,
+                         0,
+                         nullptr,
+                         1,
+                         &storageToShader);
+
     // The depth surface is cleared on the device: a linear D32 image is not a
     // sampling format on every driver, and sampling an image still in UNDEFINED
     // layout is undefined behaviour rather than a validation slip.
@@ -1051,18 +1113,6 @@ int main(int argc, char** argv)
     toHost.size = bufferSize;
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1,
                          &toHost, 0, nullptr);
-    if (storageR32f)
-    {
-        VkImageMemoryBarrier storageToHost = toGeneral;
-        storageToHost.image = storageImage;
-        storageToHost.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-        storageToHost.newLayout = VK_IMAGE_LAYOUT_GENERAL;
-        storageToHost.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        storageToHost.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        storageToHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-        vkCmdPipelineBarrier(command, shaderStageMask, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                             &storageToHost);
-    }
     vkEndCommandBuffer(command);
 
     VkSubmitInfo submit{};
@@ -1075,33 +1125,17 @@ int main(int argc, char** argv)
     const auto* values = static_cast<const std::uint32_t*>(mapped);
     for (std::uint32_t i = 0; i < wordCount; ++i)
         std::cout << values[i] << (i + 1 == wordCount ? '\n' : ' ');
-    if (storageR32f)
-    {
-        VkImageSubresource storageSubresource{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
-        VkSubresourceLayout storageLayout{};
-        vkGetImageSubresourceLayout(device.logical, storageImage, &storageSubresource, &storageLayout);
-        const auto* storageBase = static_cast<const std::uint8_t*>(storageMapped);
-        std::cout << "storage:";
-        for (std::uint32_t y = 0; y < imageExtent; ++y)
-        {
-            for (std::uint32_t x = 0; x < imageExtent; ++x)
-            {
-                const auto* texel = reinterpret_cast<const std::uint32_t*>(
-                    storageBase + storageLayout.offset + static_cast<std::size_t>(y) * storageLayout.rowPitch +
-                    static_cast<std::size_t>(x) * 4);
-                std::cout << ' ' << *texel;
-            }
-        }
-        std::cout << '\n';
-    }
-
-    if (storageR32f)
-    {
-        vkUnmapMemory(device.logical, storageMemory);
-        vkDestroyImageView(device.logical, storageView, nullptr);
-        vkDestroyImage(device.logical, storageImage, nullptr);
-        vkFreeMemory(device.logical, storageMemory, nullptr);
-    }
+    vkDestroyImageView(device.logical, storageView, nullptr);
+    vkDestroyImage(device.logical, storageImage, nullptr);
+    vkFreeMemory(device.logical, storageMemory, nullptr);
+    vkDestroyImageView(device.logical, depthView, nullptr);
+    vkDestroyImage(device.logical, depthImage, nullptr);
+    vkFreeMemory(device.logical, depthMemory, nullptr);
+    vkDestroyImageView(device.logical, imageView, nullptr);
+    vkDestroyImage(device.logical, image, nullptr);
+    vkFreeMemory(device.logical, imageMemory, nullptr);
+    vkDestroySampler(device.logical, sampler, nullptr);
+    vkDestroySampler(device.logical, compareSampler, nullptr);
     vkUnmapMemory(device.logical, stagingMemory);
     vkDestroyCommandPool(device.logical, commandPool, nullptr);
     vkDestroyPipeline(device.logical, pipeline, nullptr);

@@ -1,6 +1,8 @@
 // SR.ISAProbe: compile a SPIR-V module with the installed Vulkan driver and
 // print the ISA it produced (VK_AMD_shader_info). This is the round-trip half
 // of the divergence harness: SPIR-V -> vendor compiler -> gfx ISA.
+#include <cstdlib>
+#include <string_view>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -92,8 +94,54 @@ DeviceSelection PickDevice(VkInstance instance)
 
 } // namespace
 
+
+namespace
+{
+// The deprecated getenv is what the MSVC CRT flags under -Werror; _dupenv_s is
+// its replacement and only exists there.
+[[nodiscard]] std::string EnvironmentVariable(const char* name)
+{
+#if defined(_MSC_VER)
+    char* value = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&value, &length, name) != 0 || value == nullptr)
+        return {};
+    std::string result(value);
+    std::free(value);
+    return result;
+#else
+    const char* value = std::getenv(name);
+    return value == nullptr ? std::string{} : std::string(value);
+#endif
+}
+
+// This tool refuses to create a device on a vendor driver. A hung AMD driver
+// takes the applications sharing it down, and losing the whole desktop to a
+// shader probe is not a trade this repository makes: the software Vulkan
+// implementation runs every module these tools need. Point VK_ICD_FILENAMES (and
+// VK_DRIVER_FILES) at the SwiftShader manifest, as tests/software.ps1 does.
+[[nodiscard]] bool SoftwareDeviceRequested()
+{
+    std::string manifest = EnvironmentVariable("VK_DRIVER_FILES");
+    if (manifest.empty())
+        manifest = EnvironmentVariable("VK_ICD_FILENAMES");
+    if (manifest.empty())
+        return false;
+    const std::string_view name = manifest;
+    return name.find("swiftshader") != std::string_view::npos ||
+           name.find("SwiftShader") != std::string_view::npos ||
+           name.find("lvp_icd") != std::string_view::npos || name.find("warp") != std::string_view::npos;
+}
+} // namespace
 int main(int argc, char** argv)
 {
+    if (!SoftwareDeviceRequested())
+    {
+        std::cerr << "refusing to create a device: set VK_ICD_FILENAMES (and VK_DRIVER_FILES) to the "
+                     "software Vulkan manifest; this tool does not touch a vendor GPU\n";
+        return 3;
+    }
+
     if (argc < 2)
     {
         std::cerr << "usage: SR.ISAProbe <module.spv> [--disassembly|--binary]\n";

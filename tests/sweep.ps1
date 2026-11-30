@@ -1,19 +1,20 @@
-# End-to-end sweep: every checked-in ISA fixture is decoded, lifted, emitted as
-# SPIR-V, and handed to the AMD driver so it compiles the result to real ISA
-# (VK_AMD_shader_info). Graphics stages go through SR.VkDraw, which also proves
-# the pair rasterises.
+# End-to-end sweep: every checked-in ISA fixture is decoded, lifted and emitted
+# as SPIR-V, and the graphics stages are drawn through SR.VkDraw so the pair is
+# shown to rasterise.
 #
-# Translation and driver probes run in parallel: each probe creates its own
-# Vulkan device, so the work is independent process-level jobs.
+# Everything runs on the software Vulkan device. A vendor driver that hangs takes
+# the desktop down with it, so the tools refuse to create a device unless
+# VK_ICD_FILENAMES names a software implementation, and this script sets it. The
+# driver's own ISA disassembly (SR.ISAProbe, VK_AMD_shader_info) is therefore not
+# part of the sweep any more: there is no vendor driver in play to ask.
 #
-# usage: pwsh -File tests/sweep.ps1 [-Configuration debug] [-Throttle 8]
+# usage: pwsh -File tests/sweep.ps1 [-Configuration debug] [-Throttle 8] [-Icd <vk_swiftshader_icd.json>]
 param(
     [string]$Configuration = "debug",
     [string]$Bin = "",
-    # One probe at a time is the default: eight concurrent Vulkan devices
-    # repeatedly wedged this machine's driver, and the sweep is a structural
-    # check, not a benchmark. Raise it when the driver is known to cope.
-    [int]$Throttle = 1
+    [string]$Icd = "",
+    # Translation is parallel and creates no device; the draw is one process.
+    [int]$Throttle = 8
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,6 +35,22 @@ $vkrun = Join-Path $Bin "SR.VkRun.exe"
 if (-not (Test-Path $driver)) {
     throw "shader-recomp.exe not found in $Bin"
 }
+
+if ([string]::IsNullOrEmpty($Icd)) {
+    $roots = @("C:\Program Files\VulkanSDK", "C:\VulkanSDK", (Join-Path $root "third_party"), $env:VULKAN_SDK)
+    foreach ($candidate in $roots) {
+        if ([string]::IsNullOrEmpty($candidate) -or -not (Test-Path $candidate)) { continue }
+        $found = Get-ChildItem -Path $candidate -Recurse -Filter "vk_swiftshader_icd.json" -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($null -ne $found) { $Icd = $found.FullName; break }
+    }
+}
+if ([string]::IsNullOrEmpty($Icd) -or -not (Test-Path $Icd)) {
+    throw "no SwiftShader manifest found; pass -Icd <vk_swiftshader_icd.json>"
+}
+$env:VK_DRIVER_FILES = $Icd
+$env:VK_ICD_FILENAMES = $Icd
+Write-Host "device: SwiftShader ($Icd)"
 
 $watch = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -189,8 +206,8 @@ $translated = $jobs | ForEach-Object -ThrottleLimit $Throttle -Parallel {
     }
 }
 
-# Phase 2: every compute module goes through the driver's compiler.
-$compute = @($translated | Where-Object { $_.Translated -and $_.Stage -eq "compute" -and (Test-Path $probe) })
+# Phase 2: there is no vendor driver in play, so nothing is probed for ISA.
+$compute = @()
 if ($compute.Count -gt 0) {
     $probed = $compute | ForEach-Object -ThrottleLimit $Throttle -Parallel {
         $entry = $_
