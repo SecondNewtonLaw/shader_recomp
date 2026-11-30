@@ -485,6 +485,14 @@ Each phase ends with something executable, not with a table entry.
    `uvec3` array decorated `PerPrimitiveEXT`. `gfx1030/meshngg` is the fixture
    (three vertices, one triangle); the interpreter checks the published
    vertices, primitive and marker, and the sweep reports it `via mesh`.
+   Only the position is published today: a program that exports a second
+   register has it staged and dropped. Publishing it needs a second `Output`
+   member decorated `Location 0` and an intrinsic to write it, and the first
+   attempt at that intrinsic was rejected by the IL verifier with
+   `SR-IL-042 "intrinsic mesh.vertex.attribute has wrong operand count"` even
+   though its spec states six and the lift emits six - so the next attempt starts
+   by finding out why the verifier disagrees with the table rather than by
+   re-deriving the emitter side.
    The counts a module announces come from the program, not from the pipeline: the
    end of the program turns the number of staged exports into triangles (a strip
    over n vertices closes n-2 of them, written as vertex i, i+1 and i+2 for
