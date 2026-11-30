@@ -272,6 +272,10 @@ enum class AtomicKind : std::uint8_t
     CompareExchange,
     Increment,
     Decrement,
+    // Float min/max: SPIR-V spells them with SPV_EXT_shader_atomic_float_min_max,
+    // so they are their own kinds rather than an integer compare.
+    FMin,
+    FMax,
 };
 
 struct TestBufferDesc

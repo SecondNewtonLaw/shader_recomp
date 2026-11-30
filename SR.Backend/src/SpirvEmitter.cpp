@@ -1388,8 +1388,10 @@ private:
         std::uint8_t format = 0;
         bool sampled = false;
         // An image the shader atomically updates is declared R32ui so the
-        // texel pointer has an integer pointee.
+        // texel pointer has an integer pointee, or R32f when the atomic is a
+        // float min/max, which needs a float pointee instead.
         bool atomicImage = false;
+        bool floatAtomic = false;
     };
     std::vector<ImageResource> m_images;
     std::uint32_t m_imageVec4 = 0;
@@ -1418,6 +1420,8 @@ private:
             image.samplerBinding = access.samplerBinding;
             image.sampled = access.sampled;
             image.atomicImage = access.atomic;
+            image.floatAtomic = access.atomic && (access.atomicKind == IL::AtomicKind::FMin ||
+                                                  access.atomicKind == IL::AtomicKind::FMax);
             image.format = access.format;
             image.variable = NewId();
             if (access.sampled)
@@ -1575,7 +1579,8 @@ private:
             if (image.atomicImage && image.format == 0)
                 return std::unexpected(
                     EmitError("SR-SPV-106", "an atomic image needs a declared format"));
-            const std::uint32_t key = image.atomicImage ? 0x10000u | image.format : 0u;
+            const std::uint32_t key =
+                image.atomicImage ? 0x10000u | image.format | (image.floatAtomic ? 0x20000u : 0u) : 0u;
             if (const auto it = storageTypes.find(key); it != storageTypes.end())
             {
                 image.imageType = it->second;
@@ -1590,13 +1595,15 @@ private:
             image.imageType = NewId();
             if (image.atomicImage)
             {
-                // An atomic needs an integer image, and the format is stated by
-                // the module rather than guessed: binding a view of another
-                // format is undefined and faults drivers.
-                Op(OpTypeImage, {image.imageType, *u32, 1 /* 2D */, 0 /* depth */, 0 /* arrayed */, 0 /* ms */,
+                // An atomic needs an image whose pointee matches the operation -
+                // integer for the integer kinds, float for min/max - and the
+                // format is stated by the module rather than guessed: binding a
+                // view of another format is undefined and faults drivers.
+                const std::uint32_t pointee = image.floatAtomic ? *f32 : *u32;
+                Op(OpTypeImage, {image.imageType, pointee, 1 /* 2D */, 0 /* depth */, 0 /* arrayed */, 0 /* ms */,
                                  2 /* sampled */, image.format});
                 image.texelPointerType = NewId();
-                Op(OpTypePointer, {image.texelPointerType, 11 /* Image */, *u32});
+                Op(OpTypePointer, {image.texelPointerType, 11 /* Image */, pointee});
                 texelPointerTypes.emplace(key, image.texelPointerType);
             }
             else
@@ -1710,16 +1717,26 @@ private:
             {
                 for (const IL::Instruction& instruction : block.body)
                 {
-                    if (instruction.op != IL::Op::Intrinsic ||
-                        instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::DeviceAtomic) ||
-                        instruction.payload == IL::NoPayload)
+                    if (instruction.op != IL::Op::Intrinsic || instruction.payload == IL::NoPayload)
                         continue;
-                    const auto* atomic =
-                        std::get_if<IL::DeviceAtomicDesc>(&m_module.payloads.Get(instruction.payload));
-                    if (atomic != nullptr &&
-                        (atomic->kind == IL::DeviceAtomicKind::MinFloat ||
-                         atomic->kind == IL::DeviceAtomicKind::MaxFloat))
-                        floatAtomic = true;
+                    if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::DeviceAtomic))
+                    {
+                        const auto* atomic =
+                            std::get_if<IL::DeviceAtomicDesc>(&m_module.payloads.Get(instruction.payload));
+                        if (atomic != nullptr &&
+                            (atomic->kind == IL::DeviceAtomicKind::MinFloat ||
+                             atomic->kind == IL::DeviceAtomicKind::MaxFloat))
+                            floatAtomic = true;
+                    }
+                    if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::ImageAtomic))
+                    {
+                        const auto* access =
+                            std::get_if<IL::ImageAccessDesc>(&m_module.payloads.Get(instruction.payload));
+                        if (access != nullptr &&
+                            (access->atomicKind == IL::AtomicKind::FMin ||
+                             access->atomicKind == IL::AtomicKind::FMax))
+                            floatAtomic = true;
+                    }
                 }
             }
         }
@@ -3173,7 +3190,8 @@ private:
             {
                 if (image->sampled || !image->atomicImage || image->texelPointerType == 0)
                     return std::unexpected(EmitError("SR-SPV-101",
-                                                     "an image atomic needs an integer image binding",
+                                                     "an image atomic needs a storage image binding with a "
+                                                     "declared format",
                                                      instruction.sourcePc));
                 if (!access->atomic)
                     return std::unexpected(
@@ -3246,6 +3264,19 @@ private:
                 case IL::AtomicKind::Decrement:
                     Op(OpAtomicIDecrement, {m_imageU32Element, resultId, texel, *scope, *relaxed});
                     break;
+                case IL::AtomicKind::FMin:
+                case IL::AtomicKind::FMax:
+                {
+                    // The value arrives as its f32 bit pattern: the texel
+                    // pointer is float, so both the operand and the result are.
+                    const std::uint32_t valueFloat = NewId();
+                    Op(OpBitcast, {m_imageVec4Element, valueFloat, *value});
+                    const std::uint32_t previous = NewId();
+                    Op(access->atomicKind == IL::AtomicKind::FMin ? 5614u /* OpAtomicFMinEXT */
+                                                                  : 5615u /* OpAtomicFMaxEXT */,
+                       {m_imageVec4Element, previous, texel, *scope, *relaxed, valueFloat});
+                    return finish(previous);
+                }
                 }
                 if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
                     Op(OpStore, {m_spillVars[resultValue], resultId});

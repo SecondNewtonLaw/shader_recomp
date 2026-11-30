@@ -107,9 +107,13 @@ Device CreateDevice(VkInstance instance)
             // without it cannot run those modules.
             const bool atomicFloat =
                 atomicFloatExtension && supportedAtomicFloat.shaderBufferFloat32Atomics == VK_TRUE;
-            // Min/max float atomics are the "float2" extension's feature.
+            // Min/max float atomics are the "float2" extension's feature. The
+            // buffer and image sides are separate bits, and a module that
+            // atomically updates an image needs the image one.
             const bool atomicFloatMinMax =
                 atomicFloat2Extension && supportedAtomicFloat2.shaderBufferFloat32AtomicMinMax == VK_TRUE;
+            const bool atomicImageMinMax =
+                atomicFloat2Extension && supportedAtomicFloat2.shaderImageFloat32AtomicMinMax == VK_TRUE;
             const bool mesh = meshExtension && supportedMesh.meshShader == VK_TRUE &&
                               supported13.dynamicRendering == VK_TRUE;
 
@@ -129,6 +133,7 @@ Device CreateDevice(VkInstance instance)
             featuresAtomicFloat2.sType =
                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT;
             featuresAtomicFloat2.shaderBufferFloat32AtomicMinMax = atomicFloatMinMax ? VK_TRUE : VK_FALSE;
+            featuresAtomicFloat2.shaderImageFloat32AtomicMinMax = atomicImageMinMax ? VK_TRUE : VK_FALSE;
             featuresAtomicFloat.pNext = &featuresAtomicFloat2;
             features12.pNext = &features13;
             features13.pNext = &featuresMesh;
@@ -139,7 +144,7 @@ Device CreateDevice(VkInstance instance)
                 enabledExtensions.push_back(VK_EXT_MESH_SHADER_EXTENSION_NAME);
             if (atomicFloat)
                 enabledExtensions.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
-            if (atomicFloatMinMax)
+            if (atomicFloatMinMax || atomicImageMinMax)
                 enabledExtensions.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME);
 
             VkDeviceCreateInfo deviceInfo{};
@@ -173,7 +178,8 @@ int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::cerr << "usage: SR.VkRun <module.spv> [words] [--push d0,d1,...] [--vsharp N] [--init d0,d1,...] [--mesh]\n";
+        std::cerr << "usage: SR.VkRun <module.spv> [words] [--push d0,d1,...] [--vsharp N] [--init d0,d1,...] "
+                     "[--mesh] [--storage r32f] [--image-init d0,d1,...]\n";
         return 2;
     }
 
@@ -182,6 +188,8 @@ int main(int argc, char** argv)
     std::vector<std::uint32_t> initialValues(64, 0);
     std::uint32_t vsharpAt = 0xFFFFFFFFu;
     bool meshPipeline = false;
+    bool storageR32f = false;
+    std::vector<std::uint32_t> imageInitial(16, 0);
     int argumentStart = 2;
     for (int i = 2; i < argc; ++i)
     {
@@ -220,12 +228,41 @@ int main(int argc, char** argv)
             }
             continue;
         }
+        if (argument == "--storage" && i + 1 < argc)
+        {
+            const std::string_view name = argv[++i];
+            if (name == "r32f")
+                storageR32f = true;
+            else
+            {
+                std::cerr << "unknown storage image format '" << std::string(name) << "'\n";
+                return 1;
+            }
+            continue;
+        }
+        if (argument == "--image-init" && i + 1 < argc)
+        {
+            std::string_view text = argv[++i];
+            std::size_t slot = 0;
+            while (!text.empty() && slot < imageInitial.size())
+            {
+                const std::size_t comma = text.find(',');
+                imageInitial[slot++] =
+                    static_cast<std::uint32_t>(std::stoul(std::string(text.substr(0, comma)), nullptr, 0));
+                text = comma == std::string_view::npos ? std::string_view() : text.substr(comma + 1);
+            }
+            continue;
+        }
         if (argument == "--words" && i + 1 < argc)
         {
             wordCount = static_cast<std::uint32_t>(std::stoul(argv[++i]));
             continue;
         }
-        if (argumentStart == 2 && argument.size() > 1 && argument[0] != '-')
+        // A bare number is the word count. It may be a single digit: `1` used to
+        // be ignored because the test asked for a length above one, which
+        // silently printed sixteen words instead.
+        if (argumentStart == 2 && !argument.empty() && argument[0] != '-' &&
+            argument.find_first_not_of("0123456789") == std::string_view::npos)
         {
             wordCount = static_cast<std::uint32_t>(std::stoul(std::string(argument)));
             argumentStart = i + 1;
@@ -523,6 +560,87 @@ int main(int argc, char** argv)
     VkImageView imageView = VK_NULL_HANDLE;
     vkCreateImageView(device.logical, &imageViewInfo, nullptr, &imageView);
 
+    // A storage surface for the fixtures that write through a storage image:
+    // R32_SFLOAT, because an image atomic needs a view whose format reports the
+    // storage-atomic feature and that is the R32 family. Linear and host visible
+    // so the dispatch's effect can be read without a copy pass.
+    VkImage storageImage = VK_NULL_HANDLE;
+    VkDeviceMemory storageMemory = VK_NULL_HANDLE;
+    VkImageView storageView = VK_NULL_HANDLE;
+    void* storageMapped = nullptr;
+    if (storageR32f)
+    {
+        VkImageCreateInfo storageInfo = imageInfo;
+        storageInfo.format = VK_FORMAT_R32_SFLOAT;
+        storageInfo.mipLevels = 1;
+        storageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if (vkCreateImage(device.logical, &storageInfo, nullptr, &storageImage) != VK_SUCCESS)
+        {
+            std::cerr << "cannot create the storage image\n";
+            return 1;
+        }
+
+        VkMemoryRequirements storageRequirements{};
+        vkGetImageMemoryRequirements(device.logical, storageImage, &storageRequirements);
+        std::uint32_t storageMemoryType = 0xFFFFFFFFu;
+        for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i)
+        {
+            const VkMemoryPropertyFlags flags = memoryProperties.memoryTypes[i].propertyFlags;
+            const VkMemoryPropertyFlags wanted =
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            if ((storageRequirements.memoryTypeBits & (1u << i)) != 0 && (flags & wanted) == wanted)
+            {
+                storageMemoryType = i;
+                break;
+            }
+        }
+        if (storageMemoryType == 0xFFFFFFFFu)
+        {
+            std::cerr << "no host-visible memory type for the storage image\n";
+            return 1;
+        }
+
+        VkMemoryAllocateInfo storageAllocate{};
+        storageAllocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        storageAllocate.allocationSize = storageRequirements.size;
+        storageAllocate.memoryTypeIndex = storageMemoryType;
+        if (vkAllocateMemory(device.logical, &storageAllocate, nullptr, &storageMemory) != VK_SUCCESS)
+        {
+            std::cerr << "cannot allocate the storage image\n";
+            return 1;
+        }
+        vkBindImageMemory(device.logical, storageImage, storageMemory, 0);
+
+        vkMapMemory(device.logical, storageMemory, 0, VK_WHOLE_SIZE, 0, &storageMapped);
+        VkImageSubresource storageSubresource{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+        VkSubresourceLayout storageLayout{};
+        vkGetImageSubresourceLayout(device.logical, storageImage, &storageSubresource, &storageLayout);
+        auto* storageBase = static_cast<std::uint8_t*>(storageMapped);
+        for (std::uint32_t y = 0; y < imageExtent; ++y)
+        {
+            for (std::uint32_t x = 0; x < imageExtent; ++x)
+            {
+                auto* texel = reinterpret_cast<std::uint32_t*>(
+                    storageBase + storageLayout.offset + static_cast<std::size_t>(y) * storageLayout.rowPitch +
+                    static_cast<std::size_t>(x) * 4);
+                *texel = imageInitial[y * imageExtent + x];
+            }
+        }
+
+        VkImageViewCreateInfo storageViewInfo{};
+        storageViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        storageViewInfo.image = storageImage;
+        storageViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        storageViewInfo.format = VK_FORMAT_R32_SFLOAT;
+        storageViewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(device.logical, &storageViewInfo, nullptr, &storageView) != VK_SUCCESS)
+        {
+            std::cerr << "cannot create the storage view\n";
+            return 1;
+        }
+    }
+
     VkDescriptorSetLayoutBinding binding{};
     binding.binding = 0;
     binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -610,7 +728,7 @@ int main(int argc, char** argv)
     write.pBufferInfo = &bufferDescriptor;
 
     VkDescriptorImageInfo imageDescriptor{};
-    imageDescriptor.imageView = imageView;
+    imageDescriptor.imageView = storageR32f ? storageView : imageView;
     imageDescriptor.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
     VkWriteDescriptorSet imageWrite{};
@@ -846,6 +964,23 @@ int main(int argc, char** argv)
                          nullptr,
                          1,
                          &toGeneral);
+    if (storageR32f)
+    {
+        VkImageMemoryBarrier storageToGeneral = toGeneral;
+        storageToGeneral.image = storageImage;
+        storageToGeneral.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(command,
+                             VK_PIPELINE_STAGE_HOST_BIT,
+                             meshPipeline ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT
+                                          : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0,
+                             0,
+                             nullptr,
+                             0,
+                             nullptr,
+                             1,
+                             &storageToGeneral);
+    }
     // The depth surface is cleared on the device: a linear D32 image is not a
     // sampling format on every driver, and sampling an image still in UNDEFINED
     // layout is undefined behaviour rather than a validation slip.
@@ -916,6 +1051,18 @@ int main(int argc, char** argv)
     toHost.size = bufferSize;
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1,
                          &toHost, 0, nullptr);
+    if (storageR32f)
+    {
+        VkImageMemoryBarrier storageToHost = toGeneral;
+        storageToHost.image = storageImage;
+        storageToHost.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        storageToHost.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        storageToHost.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        storageToHost.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        storageToHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(command, shaderStageMask, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &storageToHost);
+    }
     vkEndCommandBuffer(command);
 
     VkSubmitInfo submit{};
@@ -928,7 +1075,33 @@ int main(int argc, char** argv)
     const auto* values = static_cast<const std::uint32_t*>(mapped);
     for (std::uint32_t i = 0; i < wordCount; ++i)
         std::cout << values[i] << (i + 1 == wordCount ? '\n' : ' ');
+    if (storageR32f)
+    {
+        VkImageSubresource storageSubresource{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+        VkSubresourceLayout storageLayout{};
+        vkGetImageSubresourceLayout(device.logical, storageImage, &storageSubresource, &storageLayout);
+        const auto* storageBase = static_cast<const std::uint8_t*>(storageMapped);
+        std::cout << "storage:";
+        for (std::uint32_t y = 0; y < imageExtent; ++y)
+        {
+            for (std::uint32_t x = 0; x < imageExtent; ++x)
+            {
+                const auto* texel = reinterpret_cast<const std::uint32_t*>(
+                    storageBase + storageLayout.offset + static_cast<std::size_t>(y) * storageLayout.rowPitch +
+                    static_cast<std::size_t>(x) * 4);
+                std::cout << ' ' << *texel;
+            }
+        }
+        std::cout << '\n';
+    }
 
+    if (storageR32f)
+    {
+        vkUnmapMemory(device.logical, storageMemory);
+        vkDestroyImageView(device.logical, storageView, nullptr);
+        vkDestroyImage(device.logical, storageImage, nullptr);
+        vkFreeMemory(device.logical, storageMemory, nullptr);
+    }
     vkUnmapMemory(device.logical, stagingMemory);
     vkDestroyCommandPool(device.logical, commandPool, nullptr);
     vkDestroyPipeline(device.logical, pipeline, nullptr);

@@ -184,3 +184,28 @@ if ($cdoWords.Count -lt 2 -or $cdoWords[0] -ne "1065353216" -or $cdoWords[1] -ne
 }
 
 Write-Host "PASS: image_sample_c_d_o read its offset, reference and gradient pair and flipped the comparison with the level"
+
+# image_atomic_fmin/fmax on an R32_SFLOAT storage surface. The texel starts at
+# 2.0, so the 2.5 minimum leaves it and returns 2.0, the 4.0 maximum raises it,
+# and the 3.0 minimum lowers it to 3.0. A whole workgroup runs the three
+# operations on the same texel, and each lane's last operation is the 3.0
+# minimum, so the final texel is 3.0 only if the maximum really wrote 4.0.
+$fatomicFixture = Join-Path $root "tests/corpus/gfx1030/imageatomicfmin.hsaco"
+$fatomicTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imageatomicfmin.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --image-format r32f --spirv $fatomicTranslated $fatomicFixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the float image atomic fixture did not translate"
+    exit 1
+}
+$fatomicRun = & $vkrun $fatomicTranslated 1 --storage r32f --image-init 1073741824 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the float image atomic fixture did not run: $fatomicRun"
+    exit 1
+}
+$fatomicWords = @((($fatomicRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($fatomicWords.Count -lt 2 -or $fatomicWords[0] -ne "1073741824" -or $fatomicWords[1] -ne "1077936128") {
+    Write-Host "FAIL: expected the minimum to return 2.0 (1073741824) and the texel to end at 3.0 (1077936128), got '$($fatomicWords -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: image_atomic_fmin returned 2.0 for a 2.5 minimum, and a 4.0 maximum followed by a 3.0 minimum left the texel at 3.0"

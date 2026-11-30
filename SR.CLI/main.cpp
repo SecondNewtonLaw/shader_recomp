@@ -161,6 +161,8 @@ int main(int argc, char** argv)
             const std::string_view name = argv[++i];
             if (name == "r32ui")
                 imageFormat = 33; // SPIR-V ImageFormat R32ui
+            else if (name == "r32f")
+                imageFormat = 3; // SPIR-V ImageFormat R32f
             else
             {
                 std::cerr << "unknown image format '" << name << "'\n";

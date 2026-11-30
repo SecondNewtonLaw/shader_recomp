@@ -4281,6 +4281,10 @@ private:
                 return IL::AtomicKind::Increment;
             case Op::ImageAtomicDec:
                 return IL::AtomicKind::Decrement;
+            case Op::ImageAtomicFmin:
+                return IL::AtomicKind::FMin;
+            case Op::ImageAtomicFmax:
+                return IL::AtomicKind::FMax;
             default:
                 return std::nullopt;
             }
@@ -4690,7 +4694,7 @@ private:
             if (m_options.imageFormat == 0)
                 return std::unexpected(LiftError("SR-GFX-LIFT-068",
                                                  "an image atomic needs the surface format "
-                                                 "(--image-format r32ui); the descriptor format is "
+                                                 "(--image-format r32ui or r32f); the descriptor format is "
                                                  "not decoded yet",
                                                  instruction.pc));
             access.format = m_options.imageFormat;

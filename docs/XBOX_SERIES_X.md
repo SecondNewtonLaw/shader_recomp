@@ -167,8 +167,8 @@ optimisation, not the contract.
 | ISA lift | ALU, compare, conversion, branch, scalar, buffer/global/flat/scratch memory, `v_interp_p1/p2/mov`, `exp` (including `exp prim`), wave ballots, image load/store/sample through T#/S#, typed buffers for raw 32-bit formats | converting typed-buffer formats, NGG, matrices |
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
-| Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the coarse-derivative samples as gradient samples, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`/`_c_cd` and the `_g16` packed gradient pair, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 136 of 138 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 70 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the coarse-derivative samples as gradient samples, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`/`_c_cd`, the `_g16` packed gradient pair and the float min/max atomics, proved against a two-level image, a two-level depth surface and an R32_SFLOAT storage surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
+| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 137 of 139 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 70 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 973 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 973 of 1038 (of 1153), gfx1200 1594 of 1729 decoded (the
+   count beside it: gfx10 lifts 975 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 975 of 1038 (of 1153), gfx1200 1596 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). The counting itself had to be fixed before those
@@ -510,6 +510,30 @@ Each phase ends with something executable, not with a table entry.
    on the old lift and passes now: one gradient of 0.5 selects level 1 (0.9) and
    answers true for a reference of 0.7, no gradient stays at level 0 (0.5) and
    answers false.
+   Image float min/max are the buffer ones' siblings: `OpImageTexelPointer`
+   gives a pointer to the texel and `OpAtomicFMinEXT`/`OpAtomicFMaxEXT` do the
+   operation, so the image is declared R32f and its texel pointer points at a
+   float rather than a uint. The capability scan that used to look only at
+   buffer atomics now sees the image ones as well, and `SR.VkRun` enables
+   `shaderImageFloat32AtomicMinMax` beside the buffer bit. A new `--storage r32f`
+   gives the harness a storage surface to bind at binding 1 - a linear, host
+   visible R32_SFLOAT image seeded by `--image-init` and printed as a `storage:`
+   line after the buffer words - because until now no storage image was ever
+   executed, only compiled.
+   `gfx1030/imageatomicfmin` seeds its texel at 2.0, takes a 2.5 minimum (which
+   leaves it and returns 2.0), a 4.0 maximum, and then a 3.0 minimum: the final
+   texel is 3.0 only if the maximum really wrote 4.0. The RX 9060 XT reports
+   2.0 for the returned value and 3.0 for the texel.
+   The first version of that fixture was wrong in a way worth recording: a
+   dispatch runs a whole workgroup, every lane hit the same texel, and the last
+   lane's write won, so the returned values looked like the *new* values and the
+   lift looked broken. An integer probe settled it - with a seed of 1084227584
+   and 64 lanes adding one, the returned word was the seed plus 63 and the texel
+   the seed plus 64, which is the old-value semantics the ISA promises. The
+   fixture now asks for values whose outcome does not depend on the lane order.
+   While doing that, `SR.VkRun 1` turned out to ignore a one-digit word count, so
+   it printed sixteen words instead of one; the positional count now accepts a
+   single digit as well.
    The clamp on a gradient sample is refused with `SR-GFX-LIFT-104`. The clamp
    is a ceiling on the level and SPIR-V states only a floor (`MinLod`); the
    implicit-level clamp forms still lift in a compute stage because the level

@@ -80,6 +80,7 @@ $options = @{
     "imagegather4cl" = @("--user-data-push", "12")
     "imagecd" = @("--user-data-push", "12")
     "imagesamplecdo" = @("--user-data-push", "12")
+    "imageatomicfmin" = @("--user-data-push", "12", "--image-format", "r32f")
     "imageloadby" = @("--user-data-push", "4")
     "imagestoreby" = @("--user-data-push", "4")
     "gwsops" = @()

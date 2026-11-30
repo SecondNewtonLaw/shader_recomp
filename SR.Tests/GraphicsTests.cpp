@@ -1639,6 +1639,87 @@ TEST_CASE("a comparison sample can pick the level by gradient", "[gfx][image]")
 #endif
 }
 
+TEST_CASE("a float image atomic keeps and returns the texel", "[gfx][image]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imageatomicfmin.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the float image atomic fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    options.userDataFromPush = true;
+    options.imageFormat = 3; // R32f
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // The three atomics are the two float kinds, all on component zero of the
+    // same R32f storage binding.
+    std::vector<SR::IL::AtomicKind> kinds;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageAtomic))
+                    continue;
+                const auto* access = instruction.payload != SR::IL::NoPayload
+                                         ? std::get_if<SR::IL::ImageAccessDesc>(
+                                               &module->payloads.Get(instruction.payload))
+                                         : nullptr;
+                REQUIRE(access != nullptr);
+                REQUIRE(access->binding == 1u);
+                REQUIRE(access->format == 3u);
+                REQUIRE(access->component == 0u);
+                kinds.push_back(access->atomicKind);
+            }
+        }
+    }
+    REQUIRE(kinds == std::vector<SR::IL::AtomicKind>{SR::IL::AtomicKind::FMin, SR::IL::AtomicKind::FMax,
+                                                     SR::IL::AtomicKind::FMin});
+
+    // The model runs one invocation, so the chain is exact: the 2.5 minimum
+    // leaves 2.0 and returns it, the 4.0 maximum raises the texel, and the 3.0
+    // minimum lowers it to 3.0.
+    SR::IL::ExecutionOptions executionOptions;
+    const std::uint64_t key = 1ull << 40;
+    executionOptions.imageExtents[1] = {4, 4};
+    executionOptions.images[key] = {0x40000000u, 0u, 0u, 0u};
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    REQUIRE(execution->buffer.at(0) == 0x40000000u);
+    REQUIRE(execution->images.at(key)[0] == 0x40400000u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a coarse-derivative sample takes its gradients from the address block", "[gfx][image]")
 {
 #if !defined(SR_CORPUS_ROOT)

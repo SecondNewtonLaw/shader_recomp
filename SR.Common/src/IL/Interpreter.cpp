@@ -1055,6 +1055,23 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                     case AtomicKind::Decrement:
                         texel[0] = old - 1;
                         break;
+                    case AtomicKind::FMin:
+                    {
+                        // The texel of a float surface holds f32 bits.
+                        const float left = std::bit_cast<float>(old);
+                        const float right = std::bit_cast<float>(value);
+                        const float chosen = std::isnan(right) ? left : (std::isnan(left) ? right : std::fmin(left, right));
+                        texel[0] = std::bit_cast<std::uint32_t>(chosen);
+                        break;
+                    }
+                    case AtomicKind::FMax:
+                    {
+                        const float left = std::bit_cast<float>(old);
+                        const float right = std::bit_cast<float>(value);
+                        const float chosen = std::isnan(right) ? left : (std::isnan(left) ? right : std::fmax(left, right));
+                        texel[0] = std::bit_cast<std::uint32_t>(chosen);
+                        break;
+                    }
                     }
                     result.images[key] = texel;
                     values[resultId()] = old;
