@@ -114,6 +114,8 @@ foreach ($case in $cases) {
         "imagegetlod" = @("--test-abi", "--user-data-push", "12")
         "imagesampleclod" = @("--test-abi", "--user-data-push", "12")
         "imagesamplecd" = @("--test-abi", "--user-data-push", "12")
+        "imagecd" = @("--test-abi", "--user-data-push", "12")
+        "imagesamplecdo" = @("--test-abi", "--user-data-push", "12")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")
         "meshngg" = @("--test-abi", "--mesh", "--gs-output-registers", "2")

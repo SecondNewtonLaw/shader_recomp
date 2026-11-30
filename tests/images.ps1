@@ -136,3 +136,51 @@ if ($gradientWords.Count -lt 2 -or $gradientWords[0] -ne "1065353216" -or $gradi
 }
 
 Write-Host "PASS: image_sample_c_d let the gradient select level 1 (true) and level 0 (false) for one reference"
+
+# A coarse-derivative sample carries its gradients in the address block, so the
+# level is the option's business: 0.5 texels per unit over the 4x4 level 0 is
+# LOD 1 (red 101), a zero gradient stays at level 0 (red 1), and the `_g16` form
+# packs the same pair as two halves per dword.
+$cdFixture = Join-Path $root "tests/corpus/gfx1030/imagecd.hsaco"
+$cdTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imagecd.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --spirv $cdTranslated $cdFixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the coarse-derivative fixture did not translate"
+    exit 1
+}
+$cdRun = & $vkrun $cdTranslated 4 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the coarse-derivative fixture did not run: $cdRun"
+    exit 1
+}
+$cdWords = @((($cdRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($cdWords.Count -lt 4 -or $cdWords[0] -ne "1120534528" -or $cdWords[1] -ne "1120534528" -or
+    $cdWords[2] -ne "1065353216" -or $cdWords[3] -ne "1120534528") {
+    Write-Host "FAIL: expected 101.0, 101.0, 1.0, 101.0 for the four coarse-derivative samples, got '$($cdWords -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: image_sample_cd, its _g16 spelling and its _o spelling all let the gradient select level 1 (101.0), and a zero gradient stayed at level 0 (1.0)"
+
+# image_sample_c_d_o puts a user offset before the coordinates; a lift that read
+# the gradient from the coordinates' first dword, or dropped it, would compare at
+# level 0 twice and answer false twice.
+$cdoFixture = Join-Path $root "tests/corpus/gfx1030/imagesamplecdo.hsaco"
+$cdoTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imagesamplecdo.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --spirv $cdoTranslated $cdoFixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the offset comparison gradient fixture did not translate"
+    exit 1
+}
+$cdoRun = & $vkrun $cdoTranslated 2 --vsharp 0 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the offset comparison gradient fixture did not run: $cdoRun"
+    exit 1
+}
+$cdoWords = @((($cdoRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($cdoWords.Count -lt 2 -or $cdoWords[0] -ne "1065353216" -or $cdoWords[1] -ne "0") {
+    Write-Host "FAIL: expected gradient LOD 1 true then zero gradient false (1065353216 0), got '$($cdoWords -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: image_sample_c_d_o read its offset, reference and gradient pair and flipped the comparison with the level"

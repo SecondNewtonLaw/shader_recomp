@@ -4142,6 +4142,75 @@ private:
     // address dword and take the coordinates from the dwords after it. Only the
     // forms this backend lifts are named here: an op that carried an offset the
     // lift ignored would sample the wrong texel.
+    // A sample whose gradients the program supplies. The pair follows the
+    // coordinates - dx.xy then dy.xy - and the coarse-derivative forms carry
+    // the very same pair: the ISA takes it from the address registers and only
+    // differs in the granularity the hardware applies to it, which SPIR-V states
+    // through the values themselves. So both spell one Grad operand.
+    [[nodiscard]] static bool IsGradientSample(Op op)
+    {
+        switch (op)
+        {
+        case Op::ImageSampleD:
+        case Op::ImageSampleDO:
+        case Op::ImageSampleCd:
+        case Op::ImageSampleCdO:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // The comparison forms put the depth reference between the coordinates and
+    // the gradient pair.
+    [[nodiscard]] static bool IsCompareGradientSample(Op op)
+    {
+        switch (op)
+        {
+        case Op::ImageSampleCD:
+        case Op::ImageSampleCDO:
+        case Op::ImageSampleCCd:
+        case Op::ImageSampleCCdO:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // A `_g16` gradient packs each pair of components into one dword as two
+    // halves, so its address block is two dwords shorter than the f32 pair's.
+    [[nodiscard]] static bool IsHalfGradientSample(Op op)
+    {
+        switch (op)
+        {
+        case Op::ImageSampleDG16:
+        case Op::ImageSampleDOG16:
+        case Op::ImageSampleCdG16:
+        case Op::ImageSampleCdOG16:
+        case Op::ImageSampleCDG16:
+        case Op::ImageSampleCDOG16:
+        case Op::ImageSampleCCdG16:
+        case Op::ImageSampleCCdOG16:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    [[nodiscard]] static bool IsCompareHalfGradientSample(Op op)
+    {
+        switch (op)
+        {
+        case Op::ImageSampleCDG16:
+        case Op::ImageSampleCDOG16:
+        case Op::ImageSampleCCdG16:
+        case Op::ImageSampleCCdOG16:
+            return true;
+        default:
+            return false;
+        }
+    }
+
     [[nodiscard]] static bool IsUserOffsetSample(Op op)
     {
         switch (op)
@@ -4169,6 +4238,12 @@ private:
         case Op::ImageSampleCBO:
         case Op::ImageSampleCBClO:
         case Op::ImageSampleCLzO:
+        case Op::ImageSampleCdO:
+        case Op::ImageSampleCCdO:
+        case Op::ImageSampleDOG16:
+        case Op::ImageSampleCDOG16:
+        case Op::ImageSampleCdOG16:
+        case Op::ImageSampleCCdOG16:
             return true;
         default:
             return false;
@@ -4256,6 +4331,29 @@ private:
                           instruction.pc));
         }
 
+        // A `_cl` on a sample whose gradients the program supplies cannot be
+        // spelled. The clamp is a ceiling on the level and SPIR-V states only a
+        // floor (MinLod). The implicit-level clamp lifts in a compute stage
+        // because a compute invocation derives level zero, which a ceiling
+        // cannot lower; with explicit gradients the level is whatever they say,
+        // so that argument fails and the form is refused wherever it appears.
+        // The segment is recognised from the mnemonic, as the gather refusals
+        // above are, so that the coverage report keeps counting these as
+        // unlifted instead of crediting a refusal.
+        const bool clampsGradient =
+            mnemonic.find("_cl") != std::string_view::npos &&
+            (mnemonic.find("_d") != std::string_view::npos ||
+             mnemonic.find("_cd") != std::string_view::npos);
+        if (clampsGradient)
+        {
+            return std::unexpected(LiftError(
+                "SR-GFX-LIFT-104",
+                "SPIR-V states a minimum level, not the ceiling this sample clamps to, so a sample "
+                "with explicit gradients and a level clamp has no spelling: " +
+                    std::string(mnemonic),
+                instruction.pc));
+        }
+
         // `_cl` names a level clamp, not a level. The clamp bounds a level the
         // implementation derives, and a compute invocation derives level zero,
         // so it cannot change the result there; a stage that derives a level
@@ -4275,6 +4373,11 @@ private:
         }
 
         const bool userOffset = IsUserOffsetSample(instruction.op);
+        const bool gradientSample = IsGradientSample(instruction.op);
+        const bool compareGradientSample = IsCompareGradientSample(instruction.op);
+        const bool halfGradientSample = IsHalfGradientSample(instruction.op);
+        const bool compareHalfGradientSample = IsCompareHalfGradientSample(instruction.op);
+        const bool compareAtZero = instruction.op == Op::ImageSampleCLz;
         // `image_load_by2`/`by4` read two or four horizontal elements from the
         // base coordinate, one register each. Nothing else about them differs
         // from a plain load, so they are N loads at x, x + 1, ... .
@@ -4431,7 +4534,8 @@ private:
             instruction.op != Op::ImageSampleL && instruction.op != Op::ImageSampleLz &&
             instruction.op != Op::ImageSampleB && instruction.op != Op::ImageSampleC &&
             instruction.op != Op::ImageSampleCL && instruction.op != Op::ImageSampleCD &&
-            instruction.op != Op::ImageSampleD &&
+            instruction.op != Op::ImageSampleD && !gradientSample && !compareGradientSample &&
+            !halfGradientSample && !compareHalfGradientSample && !compareAtZero &&
             instruction.op != Op::ImageGetResinfo &&
             instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 &&
             instruction.op != Op::ImageGather4Lz && instruction.op != Op::ImageGather4LzO &&
@@ -4487,6 +4591,8 @@ private:
                              instruction.op == Op::ImageSampleLz || instruction.op == Op::ImageSampleB ||
                              instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
                              instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
+                             gradientSample || compareGradientSample || halfGradientSample ||
+                             compareHalfGradientSample || compareAtZero ||
                              instruction.op == Op::ImageGather4 ||
                              instruction.op == Op::ImageGather4Lz ||
                              instruction.op == Op::ImageGather4LzO ||
@@ -4506,6 +4612,7 @@ private:
         const bool compareSample = instruction.op == Op::ImageSampleC ||
                                    instruction.op == Op::ImageSampleCL ||
                                    instruction.op == Op::ImageSampleCD ||
+                                   compareGradientSample || compareHalfGradientSample || compareAtZero ||
                                    instruction.op == Op::ImageGather4C ||
                                    instruction.op == Op::ImageGather4CLz ||
                                    instruction.op == Op::ImageGather4CO ||
@@ -4667,18 +4774,19 @@ private:
             access.sampleMode = instruction.op == Op::ImageSampleL ||
                                         instruction.op == Op::ImageSampleLO
                                     ? 1u
-                                : instruction.op == Op::ImageSampleD ||
-                                          instruction.op == Op::ImageSampleDO
-                                    ? 2u
                                 : instruction.op == Op::ImageSampleB ||
                                           instruction.op == Op::ImageSampleBO
                                     ? 3u
+                                : gradientSample || halfGradientSample
+                                    ? 2u
                                 : instruction.op == Op::ImageSampleC ||
                                           instruction.op == Op::ImageSampleCL ||
                                           instruction.op == Op::ImageSampleCD ||
                                           instruction.op == Op::ImageSampleCO ||
                                           instruction.op == Op::ImageSampleCLO ||
-                                          instruction.op == Op::ImageSampleCDO
+                                          instruction.op == Op::ImageSampleCDO ||
+                                          compareGradientSample || compareHalfGradientSample ||
+                                          compareAtZero
                                       ? 4u
                                       : 0u;
             // A depth-reference gather is a comparison, which the payload
@@ -4720,62 +4828,92 @@ private:
                 instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
                 instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
                 instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
-                (userOffset && !gather) || clampSample)
+                gradientSample || compareGradientSample || halfGradientSample ||
+                compareHalfGradientSample || compareAtZero || (userOffset && !gather) || clampSample)
             {
                 std::vector<IL::ValueId> coordinates{*x, *y};
-                if (instruction.op == Op::ImageSampleD)
-                {
-                    // The gradient pair follows the coordinate: dx.xy then
-                    // dy.xy in the address registers.
-                    for (std::uint32_t index = 2 + addressBase; index < 6 + addressBase; ++index)
+                const auto readAddress = [&](std::uint32_t index) -> Result<IL::ValueId> {
+                    Operand component = *vaddrOperand;
+                    component.value += index;
+                    return ReadBits(component, instruction.pc);
+                };
+                // The gradient pair follows the coordinates: dx.xy then dy.xy.
+                // The emitter turns the four dwords into the two float pairs
+                // OpImageSampleExplicitLod wants.
+                const auto pushGradient = [&](std::uint32_t first) -> Result<void> {
+                    for (std::uint32_t index = first; index < first + 4; ++index)
                     {
-                        Operand component = *vaddrOperand;
-                        component.value += index;
-                        const auto value = ReadBits(component, instruction.pc);
+                        const auto value = readAddress(index);
                         if (!value)
                             return std::unexpected(value.error());
                         coordinates.push_back(*value);
                     }
+                    return {};
+                };
+                // A `_g16` gradient packs two components per dword, so each one
+                // becomes two of the four components, widened from its half.
+                const auto pushHalfGradient = [&](std::uint32_t first) -> Result<void> {
+                    for (std::uint32_t index = first; index < first + 2; ++index)
+                    {
+                        const auto packed = readAddress(index);
+                        if (!packed)
+                            return std::unexpected(packed.error());
+                        const IL::ValueId low =
+                            Bin(instruction, IL::BinaryOp::And, *packed, m_builder.ConstantU32(0xFFFFu));
+                        const IL::ValueId high =
+                            Bin(instruction, IL::BinaryOp::LShr, *packed, m_builder.ConstantU32(16));
+                        coordinates.push_back(WidenHalf(instruction, low));
+                        coordinates.push_back(WidenHalf(instruction, high));
+                    }
+                    return {};
+                };
+                if (gradientSample)
+                {
+                    const auto pushed = pushGradient(2 + addressBase);
+                    if (!pushed)
+                        return std::unexpected(pushed.error());
+                }
+                if (halfGradientSample)
+                {
+                    const auto pushed = pushHalfGradient(2 + addressBase);
+                    if (!pushed)
+                        return std::unexpected(pushed.error());
                 }
                 if (instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
                     instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
-                    instruction.op == Op::ImageSampleCD)
+                    compareGradientSample || compareHalfGradientSample || compareAtZero)
                 {
                     // The third address dword is the level, the bias, or the depth
                     // reference; image_sample_c_l carries the depth reference
                     // there and the level in the dword above it (measured on the
                     // device: with the two swapped the comparison follows the
                     // level instead of the reference).
-                    Operand third = *vaddrOperand;
-                    third.value += 2 + addressBase;
-                    const auto thirdValue = ReadBits(third, instruction.pc);
+                    const auto thirdValue = readAddress(2 + addressBase);
                     if (!thirdValue)
                         return std::unexpected(thirdValue.error());
                     coordinates.push_back(*thirdValue);
 
                     if (instruction.op == Op::ImageSampleCL)
                     {
-                        Operand fourth = *vaddrOperand;
-                        fourth.value += 3 + addressBase;
-                        const auto fourthValue = ReadBits(fourth, instruction.pc);
+                        const auto fourthValue = readAddress(3 + addressBase);
                         if (!fourthValue)
                             return std::unexpected(fourthValue.error());
                         coordinates.push_back(*fourthValue);
                     }
-                    // image_sample_c_d follows the reference with the gradient
-                    // pair: dx.xy then dy.xy, the same layout the plain gradient
-                    // sample uses.
-                    if (instruction.op == Op::ImageSampleCD)
+                    // The comparison gradient forms follow the reference with the
+                    // gradient pair, the same layout the plain gradient sample
+                    // uses for its own pair.
+                    if (compareGradientSample)
                     {
-                        for (std::uint32_t index = 3 + addressBase; index < 7 + addressBase; ++index)
-                        {
-                            Operand component = *vaddrOperand;
-                            component.value += index;
-                            const auto value = ReadBits(component, instruction.pc);
-                            if (!value)
-                                return std::unexpected(value.error());
-                            coordinates.push_back(*value);
-                        }
+                        const auto pushed = pushGradient(3 + addressBase);
+                        if (!pushed)
+                            return std::unexpected(pushed.error());
+                    }
+                    if (compareHalfGradientSample)
+                    {
+                        const auto pushed = pushHalfGradient(3 + addressBase);
+                        if (!pushed)
+                            return std::unexpected(pushed.error());
                     }
                 }
                 const IL::ValueId value = m_builder.IntrinsicValue(

@@ -167,8 +167,8 @@ optimisation, not the contract.
 | ISA lift | ALU, compare, conversion, branch, scalar, buffer/global/flat/scratch memory, `v_interp_p1/p2/mov`, `exp` (including `exp prim`), wave ballots, image load/store/sample through T#/S#, typed buffers for raw 32-bit formats | converting typed-buffer formats, NGG, matrices |
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
-| Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 134 of 136 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 70 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the coarse-derivative samples as gradient samples, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`/`_c_cd` and the `_g16` packed gradient pair, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
+| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 136 of 138 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 70 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 960 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 960 of 1038 (of 1153), gfx1200 1581 of 1729 decoded (the
+   count beside it: gfx10 lifts 973 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 973 of 1038 (of 1153), gfx1200 1594 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). The counting itself had to be fixed before those
@@ -486,19 +486,54 @@ Each phase ends with something executable, not with a table entry.
    surface and the depth bank is a different binding; and two images of the same
    kind share one `OpTypeImage`, because Vulkan forbids duplicate non-aggregate
    type declarations.
+   The coarse-derivative family lifts as a gradient sample, because that is what
+   it is: the ISA description says the "coarse derivatives are provided by the
+   address registers", and the assembler settles the layout by refusing a shorter
+   block - `image_sample_cd` needs six address dwords, exactly the two
+   coordinates and the four gradient components `image_sample_d` takes, and
+   `image_sample_c_cd` needs seven, exactly like `image_sample_c_d`. A
+   program-supplied gradient states the granularity through its values, so the
+   two families differ in what the hardware does with them and not in the SPIR-V
+   they mean: `OpImageSampleExplicitLod` with `Grad`, in any stage.
+   `gfx1030/imagecd` samples (0.125, 0.125) with a gradient of 0.5 texels per
+   unit, which is LOD 1 over the 4x4 level 0, then with the same gradient packed
+   as two halves per dword (`_g16`), then with no gradient, then through the
+   offset spelling; the RX 9060 XT printed 101.0, 101.0, 1.0 and 101.0, and
+   SwiftShader runs the module too. The `_g16` forms widen each packed pair with
+   the same half emulation the d16 buffers use, so the scratch word 0x00003800
+   becomes f16 0.5 = dx.x and not dx.y.
+   That work also uncovered a silent wrong answer that the counter had been
+   crediting: `image_sample_c_d_o` was in the list of recognised forms, but the
+   lift read its depth reference and then stopped, so the four gradient dwords
+   were never read and the sample compared at level zero against a colour binding
+   rather than the depth one. `gfx1030/imagesamplecdo` is the fixture that fails
+   on the old lift and passes now: one gradient of 0.5 selects level 1 (0.9) and
+   answers true for a reference of 0.7, no gradient stays at level 0 (0.5) and
+   answers false.
+   The clamp on a gradient sample is refused with `SR-GFX-LIFT-104`. The clamp
+   is a ceiling on the level and SPIR-V states only a floor (`MinLod`); the
+   implicit-level clamp forms still lift in a compute stage because the level
+   there is zero, which a ceiling cannot lower, but once the level comes from
+   gradients the program supplies that argument fails. The sixteen clamped
+   forms are recognised from their mnemonic rather than listed as opcodes, so
+   the coverage report keeps counting them as unlifted instead of crediting a
+   refusal as a lift.
 
-   The numbers say the lifter covers 86% of what the
+   The numbers say the lifter covers 94% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
    when its body does more than report the instruction unlifted: the test is
    whether the first statement is an error return, so a body that lifts and
    then refuses one shape (a buffer format it cannot convert) still counts,
-   while a label whose whole body is a refusal does not. The count is still an
-   estimate in both directions: a case can call a helper that refuses deeper,
-   and a family dispatched by encoding rather than by opcode (flat/global,
-   MIMG, EXP, typed buffers) is attributed only when its op names appear in
-   the lifter, so `Exp`, `GlobalLoadB32` and the typed-buffer stores read as
-   unlifted while their fixtures run. The decoded count is exact. The title
-   shader-pack sweep needs real data.
+   while a label whose whole body is a refusal does not. A refusal span ends at
+   the case's own statement terminator; taking it to run to the next label
+   anywhere in the file crossed function boundaries and hid eight `MTBUF`
+   formats and `v_interp_mov_f32` that were being lifted all along. The count is
+   still an estimate in both directions: a case can call a helper that refuses
+   deeper, and a family dispatched by encoding rather than by opcode
+   (flat/global, MIMG, EXP, typed buffers) is attributed only when its op names
+   appear in the lifter, so `Exp`, `v_interp_p1/p2` and the typed-buffer stores
+   read as unlifted while their fixtures run. The decoded count is exact. The
+   title shader-pack sweep needs real data.
 8. **Mesh output (done).** `SR.VkRun --mesh` enables `VK_EXT_mesh_shader` with
    `meshShader` and Vulkan 1.3 dynamic rendering, creates a graphics pipeline
    whose only stage is the mesh stage with rasterization discarded, and draws
