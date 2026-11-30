@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 130 of 132 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 69 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 131 of 133 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 70 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -418,6 +418,26 @@ Each phase ends with something executable, not with a table entry.
    refused with `SR-GFX-LIFT-102`. `gfx1030/imagegather4cl` runs all four and
    SwiftShader printed 5, 6, 2, 1 at the origin, 6, 7, 3, 2 with the offset,
    1.0 four times for a reference below the depth and 0.0 for one above it.
+   `image_get_lod` lifted once the emitter declared what a compute invocation
+   lacks: a derivative group. The query needs `ComputeDerivativeGroupQuadsKHR`
+   from `SPV_KHR_compute_shader_derivatives`, `OpExecutionMode
+   DerivativeGroupQuadsKHR` on the entry point, and - a rule the validator
+   enforced after the first attempt - both of the first two local sizes even, so
+   the default workgroup is 32 by 2. Ordering mattered as much as presence: the
+   capability and its extension are only legal in the header, before the memory
+   model, and the first attempt emitted them after the function bodies, where the
+   validator rejected the execution mode for a capability it had already emitted.
+   The ordering was seen, not guessed: a temporary dump of the words that failed
+   validation showed the capability and extension sitting after the function
+   bodies (word 95 of the disassembly) instead of in the header. The dump was
+   removed once it had answered the question - a compiler has no business writing
+   files on a validation failure.
+   With a degenerate derivative the device reports level zero and an extreme
+   unclamped level: `gfx1030/imagegetlod` printed 0 and 0xFF7FFFFF (-FLT_MAX), and
+   the interpreter places both at zero. The RX 9060 XT accepted the pipeline and
+   SwiftShader runs the module too. Coverage does not move for this op - the
+   counting tool already credited `image_get_lod` while the lift refused it, so
+   949 stays 949 even though the behaviour changed.
    `image_sample_cl` is the same clamp on a sample: the third address dword
    bounds a level the implementation derives, a compute invocation derives level
    zero, so the sample reads the texel at the origin exactly as a plain sample

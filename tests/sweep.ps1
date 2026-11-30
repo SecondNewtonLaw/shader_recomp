@@ -108,6 +108,7 @@ foreach ($case in $cases) {
         "imagesampleb" = @("--test-abi", "--user-data-push", "12")
         "imagesamplec" = @("--test-abi", "--user-data-push", "12")
         "imagesamplecl" = @("--test-abi", "--user-data-push", "12")
+        "imagegetlod" = @("--test-abi", "--user-data-push", "12")
         "imagesampleclod" = @("--test-abi", "--user-data-push", "12")
         "imagesamplecd" = @("--test-abi", "--user-data-push", "12")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")

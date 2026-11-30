@@ -3613,6 +3613,73 @@ TEST_CASE("image_gather4_o shifts the gathered footprint", "[gfx][image][gather]
 #endif
 }
 
+TEST_CASE("a level query declares the derivative group", "[gfx][image][sample]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagegetlod.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the level query fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // Vulkan requires both of the first two local sizes to be even for a
+    // derivative group of quads.
+    REQUIRE(module->executionModes.workgroupSize[0] % 2 == 0);
+    REQUIRE(module->executionModes.workgroupSize[1] % 2 == 0);
+
+    // Two components: the level and the unclamped level, which the model places
+    // at zero.
+    std::size_t queries = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op == SR::IL::Op::Intrinsic &&
+                    instruction.subop == static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageQueryLod))
+                    ++queries;
+            }
+        }
+    }
+    REQUIRE(queries == 2u);
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    REQUIRE(execution->buffer.at(0) == 0u);
+    REQUIRE(execution->buffer.at(1) == 0u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a clamped sample reads level zero", "[gfx][image][sample]")
 {
 #if !defined(SR_CORPUS_ROOT)

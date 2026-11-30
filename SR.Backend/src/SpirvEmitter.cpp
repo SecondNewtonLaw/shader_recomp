@@ -1651,6 +1651,16 @@ private:
         {
             Op(OpCapability, {50}); // ImageQuery
         }
+        if (UsesIntrinsic(m_module, IL::IntrinsicId::ImageQueryLod) &&
+            m_module.stage == IL::Stage::Compute)
+        {
+            // A level query derives the level from the quad, so a compute
+            // invocation needs the derivative group the capability names. Both
+            // the capability and its extension belong here, before the memory
+            // model; emitted later they are rejected as out of order.
+            Op(OpCapability, {5288}); // ComputeDerivativeGroupQuadsKHR
+            EmitExtension("SPV_KHR_compute_shader_derivatives");
+        }
         if (UsesIntrinsic(m_module, IL::IntrinsicId::DeviceLoad) ||
             UsesIntrinsic(m_module, IL::IntrinsicId::DeviceStore) ||
             UsesIntrinsic(m_module, IL::IntrinsicId::DeviceAtomic))
@@ -1746,6 +1756,13 @@ private:
                 m_module.executionModes.workgroupSize[0],
                 m_module.executionModes.workgroupSize[1],
                 m_module.executionModes.workgroupSize[2]});
+            if (UsesIntrinsic(m_module, IL::IntrinsicId::ImageQueryLod))
+            {
+                // The level query needs derivatives; a compute invocation only
+                // has them inside a derivative group, and this one is a set of
+                // quads.
+                Op(OpExecutionMode, {m_mainId, 5289}); // DerivativeGroupQuadsKHR
+            }
         }
         else if (executionModel == 5365) // MeshEXT
         {

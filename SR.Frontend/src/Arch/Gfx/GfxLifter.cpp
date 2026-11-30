@@ -4473,13 +4473,11 @@ private:
         // at 8 and samplers at 16, so a set can hold one of each kind.
         if (instruction.op == Op::ImageGetLod)
         {
-            // The level is computed from derivatives, which a compute stage
-            // may not use without a derivative group the target profile does
-            // not enable.
-            return std::unexpected(LiftError("SR-GFX-LIFT-067",
-                                             "image_get_lod needs a derivative group, which the target "
-                                             "profile does not enable",
-                                             instruction.pc));
+            // A level query is a derivative operation: the emitter declares the
+            // derivative group the compute stage needs, and the sampler answers
+            // the level and the unclamped level. It falls through to the sampled
+            // path, which reads the coordinate pair.
+            ;
         }
 
         // resinfo and atomics use the surface directly; gather4 goes through
@@ -4500,7 +4498,8 @@ private:
                              instruction.op == Op::ImageGather4CCl ||
                              instruction.op == Op::ImageGather4CClO ||
                              instruction.op == Op::ImageSampleCl ||
-                             instruction.op == Op::ImageSampleClO || userOffset;
+                             instruction.op == Op::ImageSampleClO ||
+                             instruction.op == Op::ImageGetLod || userOffset;
         // A comparison sample reads the depth surface through a comparison
         // sampler; the test ABI keeps those in their own banks.
         const bool compareSample = instruction.op == Op::ImageSampleC ||
@@ -12682,7 +12681,12 @@ Result<IL::Module> Lift(const DecodedShader& shader, Arch arch, std::string_view
     // so the default stays at 32 - at most one wave for every AMD wave mode.
     // A real dispatch supplies its own workgroup size; the container metadata
     // for it is not read yet.
-    module.executionModes.workgroupSize = {32, 1, 1};
+    module.executionModes.workgroupSize = {32, 2, 1};
+    // A level query derives its level from a quad, and Vulkan requires both of
+    // the first two local sizes to be even for that group. The second dimension
+    // is therefore two invocations rather than one: the extra lane changes
+    // nothing a level query reports, because every invocation in the group
+    // shares the coordinate it is given.
     if (options.mesh)
     {
         // The declared sizes are constants in the module: the vertex array is
