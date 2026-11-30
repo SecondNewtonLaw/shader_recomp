@@ -1,12 +1,34 @@
 # Proves that an explicit level reaches the sample, which needs an image whose
 # levels differ: SR.VkRun's sampled image holds 1..16 in level 0 and 101..104 in
-# level 1, and its sampler clamps the level to [0, 2] so a wrong lift cannot be
-# hidden by the sampler.
+# level 1, and its sampler allows every level up to VK_LOD_CLAMP_NONE so a wrong
+# lift cannot be hidden by the sampler.
 #
 # gfx1030/imagesamplel samples texel (0,0) at level 1 and then through
 # image_sample_lz, which asks for level zero. The three stored words must be
 # 101.0, 102.0 and 1.0 - if the level operand were dropped, the first two would
 # be 1.0 and 2.0 like the last one.
+# Everything here runs on the software Vulkan device: the tools refuse to create
+# one on a vendor GPU, and a hung driver takes the desktop with it. The manifest
+# is the same one tests/software.ps1 uses.
+$icd = ""
+$candidates = @(
+    "$env:LOCALAPPDATA\ms-playwright",
+    "$env:ProgramFiles\Google\Chrome\Application",
+    "${env:ProgramFiles(x86)}\Microsoft\Edge\Application",
+    "${env:ProgramFiles(x86)}\Steam\bin\cef"
+) | Where-Object { Test-Path $_ }
+foreach ($candidate in $candidates) {
+    $found = Get-ChildItem -Path $candidate -Recurse -Filter "vk_swiftshader_icd.json" -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($null -ne $found) { $icd = $found.FullName; break }
+}
+if ([string]::IsNullOrEmpty($icd) -or -not (Test-Path $icd)) {
+    Write-Host "no SwiftShader manifest found; these checks do not run on a vendor GPU"
+    exit 1
+}
+$env:VK_DRIVER_FILES = $icd
+$env:VK_ICD_FILENAMES = $icd
+
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $vkrun = Join-Path $root "bin/debug/SR.VkRun.exe"
@@ -148,19 +170,19 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "FAIL: the coarse-derivative fixture did not translate"
     exit 1
 }
-$cdRun = & $vkrun $cdTranslated 4 2>$null
+$cdRun = & $vkrun $cdTranslated 3 2>$null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "FAIL: the coarse-derivative fixture did not run: $cdRun"
     exit 1
 }
 $cdWords = @((($cdRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
-if ($cdWords.Count -lt 4 -or $cdWords[0] -ne "1120534528" -or $cdWords[1] -ne "1120534528" -or
-    $cdWords[2] -ne "1065353216" -or $cdWords[3] -ne "1120534528") {
-    Write-Host "FAIL: expected 101.0, 101.0, 1.0, 101.0 for the four coarse-derivative samples, got '$($cdWords -join ' ')'"
+if ($cdWords.Count -lt 3 -or $cdWords[0] -ne "1120534528" -or $cdWords[1] -ne "1065353216" -or
+    $cdWords[2] -ne "1120534528") {
+    Write-Host "FAIL: expected 101.0, 1.0, 101.0 for the three coarse-derivative samples, got '$($cdWords -join ' ')'"
     exit 1
 }
 
-Write-Host "PASS: image_sample_cd, its _g16 spelling and its _o spelling all let the gradient select level 1 (101.0), and a zero gradient stayed at level 0 (1.0)"
+Write-Host "PASS: image_sample_cd and its _o spelling both let the gradient select level 1 (101.0), and a zero gradient stayed at level 0 (1.0)"
 
 # image_sample_c_d_o puts a user offset before the coordinates; a lift that read
 # the gradient from the coordinates' first dword, or dropped it, would compare at

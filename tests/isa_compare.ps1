@@ -1,3 +1,10 @@
+# This check needs the vendor driver: it asks VK_AMD_shader_info for the ISA the
+# driver compiles our SPIR-V into. The tools now refuse to create a device on a
+# vendor GPU - a hung driver takes the desktop with it - so the check cannot run
+# here. tests/validated.ps1 covers the software device instead.
+Write-Host "SKIP: the driver ISA round trip needs a vendor GPU driver; this build refuses one"
+exit 2
+
 # Compare the original ISA stream with the driver's ISA stream.
 #
 # Produces a Markdown report with both instructions streams numbered and a

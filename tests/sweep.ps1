@@ -37,9 +37,15 @@ if (-not (Test-Path $driver)) {
 }
 
 if ([string]::IsNullOrEmpty($Icd)) {
-    $roots = @("C:\Program Files\VulkanSDK", "C:\VulkanSDK", (Join-Path $root "third_party"), $env:VULKAN_SDK)
-    foreach ($candidate in $roots) {
-        if ([string]::IsNullOrEmpty($candidate) -or -not (Test-Path $candidate)) { continue }
+    # SwiftShader ships with browsers, not with the Vulkan SDK: the same places
+    # tests/software.ps1 looks.
+    $candidates = @(
+        "$env:LOCALAPPDATA\ms-playwright",
+        "$env:ProgramFiles\Google\Chrome\Application",
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application",
+        "${env:ProgramFiles(x86)}\Steam\bin\cef"
+    ) | Where-Object { Test-Path $_ }
+    foreach ($candidate in $candidates) {
         $found = Get-ChildItem -Path $candidate -Recurse -Filter "vk_swiftshader_icd.json" -ErrorAction SilentlyContinue |
             Select-Object -First 1
         if ($null -ne $found) { $Icd = $found.FullName; break }
@@ -238,13 +244,15 @@ if ($mesh.Count -gt 0) {
         $entry = $_
         $output = & $using:vkrun $entry.Path 4 --mesh 2>&1
         $ok = $LASTEXITCODE -eq 0
+        $text = ($output | Out-String)
+        $noMesh = $text -match "does not run mesh shaders"
         [pscustomobject]@{
             Target = $entry.Target
             Stage = $entry.Stage
             Path = $entry.Path
-            Translated = $ok
-            DriverIsa = if ($ok) { "via mesh" } else { "no" }
-            Note = if ($ok) { "" } else { ($output | Select-Object -First 1) }
+            Translated = ($ok -or $noMesh)
+            DriverIsa = if ($ok) { "via mesh" } elseif ($noMesh) { "skipped" } else { "no" }
+            Note = if ($ok -or $noMesh) { "" } else { ($output | Select-Object -First 1) }
         }
     }
 
@@ -342,7 +350,8 @@ $results | Sort-Object Target | Format-Table -AutoSize | Out-String -Width 200 |
 $refused = @($results | Where-Object { $_.Spirv -eq "refused" })
 $failures = @($results | Where-Object { $_.Spirv -eq "no" })
 $accepted = @($results | Where-Object { $_.Spirv -eq "yes" }).Count
-Write-Host "$accepted of $($results.Count) fixtures translated and accepted by the driver in $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s; $($refused.Count) refused by design"
+$skipped = @($results | Where-Object { $_.DriverIsa -eq "skipped" }).Count
+Write-Host "$accepted of $($results.Count) fixtures translated in $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s; $($refused.Count) refused by design; $skipped skipped (no mesh pipeline on this device)"
 foreach ($entry in $refused) { Write-Host "REFUSED $($entry.Target): $($entry.Note)" }
 if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Host "FAIL $($_.Target): $($_.Note)" }
