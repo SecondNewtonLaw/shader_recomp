@@ -535,6 +535,17 @@ Each phase ends with something executable, not with a table entry.
    false with zero gradients at the 0.5 surface. `image_sample_c_b` stays
    refused: its bias would ride the same driver behaviour that ignores a bias
    in a compute stage, so it cannot be verified here.
+   The bias itself is device-verified in a compute stage: on the RX 9060 XT
+   `gfx1030/imagesampleb` returns 101.0 and 102.0 for the biased sample - the
+   level-1 texels - and 1.0 for the plain sample beside it at the same
+   coordinate, so the value does reach the sampler and does select the level.
+   What is *not* verified is the emitter's fragment-only branch, which emits
+   `OpImageSampleImplicitLod` with a `Bias` operand rather than an explicit
+   level, because a compute stage has no derivatives to bias. Running that needs
+   a pixel stage that samples, and `SR.Tools/VkDraw.cpp` has no descriptor
+   infrastructure at all - no set layout, no pool, no push constants, and only
+   the render target image - so verifying it means giving that tool a sampled
+   image, a sampler and their descriptors before the fixture can exist.
 
 Phases 5-6 extend the IL and the emitter, not the number of special cases: the
 stages and resources already have IL declarations (`Module::inputs`,
