@@ -206,3 +206,27 @@ if ($cdoWords.Count -lt 2 -or $cdoWords[0] -ne "1065353216" -or $cdoWords[1] -ne
 }
 
 Write-Host "PASS: image_sample_c_d_o read its offset, reference and gradient pair and flipped the comparison with the level"
+
+# image_sample_c_b carries a reference and a bias. A compute invocation derives
+# level zero, so the bias is the explicit level: 1.0 selects the 0.9 surface and
+# the 0.7 reference compares true, 0.0 stays at the 0.5 surface and compares
+# false. A lift that dropped the bias would answer false twice.
+$cbFixture = Join-Path $root "tests/corpus/gfx1030/imagesamplecb.hsaco"
+$cbTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imagesamplecb.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --spirv $cbTranslated $cbFixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the comparison bias fixture did not translate"
+    exit 1
+}
+$cbRun = & $vkrun $cbTranslated 2 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the comparison bias fixture did not run: $cbRun"
+    exit 1
+}
+$cbWords = @((($cbRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($cbWords.Count -lt 2 -or $cbWords[0] -ne "1065353216" -or $cbWords[1] -ne "0") {
+    Write-Host "FAIL: expected bias 1.0 true then bias 0.0 false (1065353216 0), got '$($cbWords -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: image_sample_c_b let a bias of 1.0 select level 1 (true) and a bias of 0.0 stay at level 0 (false)"

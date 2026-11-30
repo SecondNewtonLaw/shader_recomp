@@ -54,6 +54,7 @@ enum SpvOp : std::uint16_t
     OpSampledImage = 86,
     OpImageSampleImplicitLod = 87,
     OpImageSampleExplicitLod = 88,
+    OpImageSampleDrefImplicitLod = 89,
     OpImageSampleDrefExplicitLod = 90,
     OpImageRead = 98,
     OpImageWrite = 99,
@@ -3470,6 +3471,56 @@ private:
                         (resultValue < m_valueIds.size() && m_valueIds[resultValue] != 0) ? m_valueIds[resultValue]
                                                                                         : NewId();
                     Op(OpBitcast, {*resultType, resultId, component});
+                    m_valueIds[resultValue] = resultId;
+                    if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
+                        Op(OpStore, {m_spillVars[resultValue], resultId});
+                    return {};
+                }
+
+                if (access->sampleMode == 5u)
+                {
+                    // A comparison sample with a bias. The bias shifts the level
+                    // the implementation derives from the quad, so only a fragment
+                    // stage can use the implicit form; every other stage this
+                    // pipeline accepts derives level zero, where the bias is the
+                    // explicit level.
+                    if (operandCount != 4)
+                        return std::unexpected(EmitError(
+                            "SR-SPV-133", "a comparison sample with a bias needs the reference and the bias",
+                            instruction.sourcePc));
+                    const auto reference = ValueId(function, instruction.operands[2]);
+                    const auto bias = ValueId(function, instruction.operands[3]);
+                    if (!reference || !bias)
+                        return std::unexpected(EmitError(
+                            "SR-SPV-133", "invalid comparison reference or bias", instruction.sourcePc));
+                    const std::uint32_t referenceFloat = NewId();
+                    Op(OpBitcast, {m_imageVec4Element, referenceFloat, *reference});
+                    const std::uint32_t biasFloat = NewId();
+                    Op(OpBitcast, {m_imageVec4Element, biasFloat, *bias});
+
+                    const std::uint32_t texel = NewId();
+                    std::vector<std::uint32_t> sampleOperands = {m_imageVec4Element, texel,
+                                                                 sampledObject,      floatCoordinate,
+                                                                 referenceFloat,     biasFloat};
+                    if (ExecutionModel(m_module.stage) == 4 /* Fragment */)
+                    {
+                        emitImageOperands(sampleOperands, 1 /* Bias */, 5);
+                        Op(OpImageSampleDrefImplicitLod, sampleOperands);
+                    }
+                    else
+                    {
+                        emitImageOperands(sampleOperands, 2 /* Lod */, 5);
+                        Op(OpImageSampleDrefExplicitLod, sampleOperands);
+                    }
+
+                    const IL::ValueId resultValue = instruction.results[0];
+                    const auto resultType = EmitType(function.values[resultValue].type);
+                    if (!resultType)
+                        return std::unexpected(resultType.error());
+                    const std::uint32_t resultId =
+                        (resultValue < m_valueIds.size() && m_valueIds[resultValue] != 0) ? m_valueIds[resultValue]
+                                                                                         : NewId();
+                    Op(OpBitcast, {*resultType, resultId, texel});
                     m_valueIds[resultValue] = resultId;
                     if (resultValue < m_spilled.size() && m_spilled[resultValue] && !m_isPhi[resultValue])
                         Op(OpStore, {m_spillVars[resultValue], resultId});

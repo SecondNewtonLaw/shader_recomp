@@ -1101,7 +1101,10 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                     const std::uint64_t key = (static_cast<std::uint64_t>(image->binding) << 40) | ((y & 0xFFFFF) << 20) |
                                               (x & 0xFFFFF);
 
-                    if (id == IntrinsicId::ImageSample && image->sampleMode == 4u)
+                    // A comparison sample, with or without a bias: the model holds
+                    // one level, so a bias cannot change which texel it reads.
+                    if (id == IntrinsicId::ImageSample &&
+                        (image->sampleMode == 4u || image->sampleMode == 5u))
                     {
                         // The harness comparison sampler uses "less": the result
                         // is 1.0 when the depth reference is below the texel.

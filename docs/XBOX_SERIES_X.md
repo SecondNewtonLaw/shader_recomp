@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 967 of its 1022 decoded opcodes (of 1149 in the
-   XML), gfx1030 967 of 1022 (of 1153), gfx1200 1588 of 1713 decoded (the
+   count beside it: gfx10 lifts 968 of its 1022 decoded opcodes (of 1149 in the
+   XML), gfx1030 968 of 1022 (of 1153), gfx1200 1589 of 1713 decoded (the
    table carries aliases of instructions the XML counts once, which is why the
    the VOPC compare forms and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). The counting itself had to be fixed before those
@@ -534,6 +534,21 @@ Each phase ends with something executable, not with a table entry.
    While doing that, `SR.VkRun 1` turned out to ignore a one-digit word count, so
    it printed sixteen words instead of one; the positional count now accepts a
    single digit as well.
+   A comparison sample with a bias, `image_sample_c_b`, needed a mode of its own:
+   the four address dwords are the coordinates, the reference and the bias, and
+   the bias is not a level - it shifts the level the implementation derives. The
+   emitter states `OpImageSampleDrefImplicitLod` with a `Bias` operand in a
+   fragment stage and `OpImageSampleDrefExplicitLod` with the bias as the level
+   everywhere else, which is the same split the plain bias already used.
+   `gfx1030/imagesamplecb` compares a 0.7 reference with a bias of 1.0 (the 0.9
+   surface, true) and with a bias of 0.0 (the 0.5 surface, false); the software
+   device reports 1.0 and 0.0. The first attempt emitted nothing at all, because
+   the form was added to the sample-mode table but not to the branch that reads
+   the coordinates - the IL held only the stores, which is worth knowing as a
+   failure shape. The offset spelling, `image_sample_c_b_o`, had been worse than
+   unlifted: it reached the sample branch through the offset rule with no
+   reference and mode zero, so it sampled like a plain offset sample. It takes the
+   same path now.
    The clamp on a gradient sample is refused with `SR-GFX-LIFT-104`. The clamp
    is a ceiling on the level and SPIR-V states only a floor (`MinLod`); the
    implicit-level clamp forms still lift in a compute stage because the level

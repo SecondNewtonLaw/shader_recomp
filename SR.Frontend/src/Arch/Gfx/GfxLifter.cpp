@@ -4211,6 +4211,13 @@ private:
         }
     }
 
+    // A comparison sample with a bias: the reference and the bias follow the
+    // coordinates, and the bias shifts the level the implementation derives.
+    [[nodiscard]] static bool IsCompareBiasSample(Op op)
+    {
+        return op == Op::ImageSampleCB || op == Op::ImageSampleCBO;
+    }
+
     [[nodiscard]] static bool IsUserOffsetSample(Op op)
     {
         switch (op)
@@ -4382,6 +4389,7 @@ private:
         const bool halfGradientSample = IsHalfGradientSample(instruction.op);
         const bool compareHalfGradientSample = IsCompareHalfGradientSample(instruction.op);
         const bool compareAtZero = instruction.op == Op::ImageSampleCLz;
+        const bool compareBiasSample = IsCompareBiasSample(instruction.op);
 
         // A packed-half gradient carries two components per address dword, so
         // its address block is two dwords shorter than the f32 spelling's. If the
@@ -4554,7 +4562,7 @@ private:
             instruction.op != Op::ImageSampleB && instruction.op != Op::ImageSampleC &&
             instruction.op != Op::ImageSampleCL && instruction.op != Op::ImageSampleCD &&
             instruction.op != Op::ImageSampleD && !gradientSample && !compareGradientSample &&
-            !halfGradientSample && !compareHalfGradientSample && !compareAtZero &&
+            !halfGradientSample && !compareHalfGradientSample && !compareAtZero && !compareBiasSample &&
             instruction.op != Op::ImageGetResinfo &&
             instruction.op != Op::ImageGetLod && instruction.op != Op::ImageGather4 &&
             instruction.op != Op::ImageGather4Lz && instruction.op != Op::ImageGather4LzO &&
@@ -4611,7 +4619,7 @@ private:
                              instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
                              instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
                              gradientSample || compareGradientSample || halfGradientSample ||
-                             compareHalfGradientSample || compareAtZero ||
+                             compareHalfGradientSample || compareAtZero || compareBiasSample ||
                              instruction.op == Op::ImageGather4 ||
                              instruction.op == Op::ImageGather4Lz ||
                              instruction.op == Op::ImageGather4LzO ||
@@ -4632,6 +4640,7 @@ private:
                                    instruction.op == Op::ImageSampleCL ||
                                    instruction.op == Op::ImageSampleCD ||
                                    compareGradientSample || compareHalfGradientSample || compareAtZero ||
+                                   compareBiasSample ||
                                    instruction.op == Op::ImageGather4C ||
                                    instruction.op == Op::ImageGather4CLz ||
                                    instruction.op == Op::ImageGather4CO ||
@@ -4807,6 +4816,8 @@ private:
                                           compareGradientSample || compareHalfGradientSample ||
                                           compareAtZero
                                       ? 4u
+                                : compareBiasSample
+                                    ? 5u
                                       : 0u;
             // A depth-reference gather is a comparison, which the payload
             // states the same way a comparison sample does.
@@ -4848,7 +4859,8 @@ private:
                 instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
                 instruction.op == Op::ImageSampleCD || instruction.op == Op::ImageSampleD ||
                 gradientSample || compareGradientSample || halfGradientSample ||
-                compareHalfGradientSample || compareAtZero || (userOffset && !gather) || clampSample)
+                compareHalfGradientSample || compareAtZero || compareBiasSample ||
+                (userOffset && !gather) || clampSample)
             {
                 std::vector<IL::ValueId> coordinates{*x, *y};
                 const auto readAddress = [&](std::uint32_t index) -> Result<IL::ValueId> {
@@ -4877,7 +4889,8 @@ private:
                 }
                 if (instruction.op == Op::ImageSampleL || instruction.op == Op::ImageSampleB ||
                     instruction.op == Op::ImageSampleC || instruction.op == Op::ImageSampleCL ||
-                    compareGradientSample || compareHalfGradientSample || compareAtZero)
+                    compareGradientSample || compareHalfGradientSample || compareAtZero ||
+                    compareBiasSample)
                 {
                     // The third address dword is the level, the bias, or the depth
                     // reference; image_sample_c_l carries the depth reference
@@ -4889,7 +4902,9 @@ private:
                         return std::unexpected(thirdValue.error());
                     coordinates.push_back(*thirdValue);
 
-                    if (instruction.op == Op::ImageSampleCL)
+                    // image_sample_c_l carries the level and image_sample_c_b the
+                    // bias in the dword above the reference.
+                    if (instruction.op == Op::ImageSampleCL || compareBiasSample)
                     {
                         const auto fourthValue = readAddress(3 + addressBase);
                         if (!fourthValue)
