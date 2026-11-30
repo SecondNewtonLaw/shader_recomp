@@ -1748,9 +1748,12 @@ TEST_CASE("a coarse-derivative sample takes its gradients from the address block
     REQUIRE(module.has_value());
     REQUIRE(SR::IL::VerifyModule(*module).has_value());
 
-    // Whether the program spells the gradient as an f32 pair, as packed halves
-    // or behind a user offset, the sample must carry the four gradient dwords:
-    // six coordinates is what the emitter turns into a Grad operand.
+    // Whether the program spells the gradient as an f32 pair or behind a user
+    // offset, the sample must carry the four gradient dwords: six coordinates is
+    // what the emitter turns into a Grad operand. The packed-half spelling is
+    // absent because it is a modifier bit rather than an opcode, and following
+    // it as the f32 layout would read the destination registers as the second
+    // half of the gradient; it refuses with SR-GFX-LIFT-106 instead.
     std::size_t samples = 0;
     for (const SR::IL::Function& function : module->functions)
     {
@@ -1774,7 +1777,7 @@ TEST_CASE("a coarse-derivative sample takes its gradients from the address block
             }
         }
     }
-    REQUIRE(samples == 16u); // four components for each of the four samples
+    REQUIRE(samples == 12u); // four components for each of the three samples
 
     // The interpreter models one level, so a gradient cannot move it there; the
     // device run in tests/images.ps1 owns the level. What the model does show is
@@ -1795,7 +1798,7 @@ TEST_CASE("a coarse-derivative sample takes its gradients from the address block
         const auto found = execution->buffer.find(index);
         return found == execution->buffer.end() ? 0u : found->second;
     };
-    for (std::uint32_t index = 0; index < 4; ++index)
+    for (std::uint32_t index = 0; index < 3; ++index)
     {
         INFO("word " << index);
         REQUIRE(word(index) == 0x42CA0000u);

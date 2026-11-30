@@ -4382,6 +4382,21 @@ private:
         const bool halfGradientSample = IsHalfGradientSample(instruction.op);
         const bool compareHalfGradientSample = IsCompareHalfGradientSample(instruction.op);
         const bool compareAtZero = instruction.op == Op::ImageSampleCLz;
+
+        // A packed-half gradient carries two components per address dword, so
+        // its address block is two dwords shorter than the f32 spelling's. If the
+        // decoder ever distinguishes the two, the form must refuse rather than be
+        // read with the f32 layout, which would take the destination registers as
+        // the second half of the gradient.
+        if (halfGradientSample || compareHalfGradientSample)
+        {
+            return std::unexpected(LiftError(
+                "SR-GFX-LIFT-106",
+                "the 16-bit packed gradient modifier is not modelled yet, so this sample is refused "
+                "rather than read with the f32 address layout",
+                instruction.pc));
+        }
+
         // `image_load_by2`/`by4` read two or four horizontal elements from the
         // base coordinate, one register each. Nothing else about them differs
         // from a plain load, so they are N loads at x, x + 1, ... .
@@ -4854,32 +4869,9 @@ private:
                     }
                     return {};
                 };
-                // A `_g16` gradient packs two components per dword, so each one
-                // becomes two of the four components, widened from its half.
-                const auto pushHalfGradient = [&](std::uint32_t first) -> Result<void> {
-                    for (std::uint32_t index = first; index < first + 2; ++index)
-                    {
-                        const auto packed = readAddress(index);
-                        if (!packed)
-                            return std::unexpected(packed.error());
-                        const IL::ValueId low =
-                            Bin(instruction, IL::BinaryOp::And, *packed, m_builder.ConstantU32(0xFFFFu));
-                        const IL::ValueId high =
-                            Bin(instruction, IL::BinaryOp::LShr, *packed, m_builder.ConstantU32(16));
-                        coordinates.push_back(WidenHalf(instruction, low));
-                        coordinates.push_back(WidenHalf(instruction, high));
-                    }
-                    return {};
-                };
                 if (gradientSample)
                 {
                     const auto pushed = pushGradient(2 + addressBase);
-                    if (!pushed)
-                        return std::unexpected(pushed.error());
-                }
-                if (halfGradientSample)
-                {
-                    const auto pushed = pushHalfGradient(2 + addressBase);
                     if (!pushed)
                         return std::unexpected(pushed.error());
                 }
@@ -4910,12 +4902,6 @@ private:
                     if (compareGradientSample)
                     {
                         const auto pushed = pushGradient(3 + addressBase);
-                        if (!pushed)
-                            return std::unexpected(pushed.error());
-                    }
-                    if (compareHalfGradientSample)
-                    {
-                        const auto pushed = pushHalfGradient(3 + addressBase);
                         if (!pushed)
                             return std::unexpected(pushed.error());
                     }
