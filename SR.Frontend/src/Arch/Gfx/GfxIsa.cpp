@@ -1102,7 +1102,6 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Mimg, 119, Op::ImageStorePck4, "image_store_pck4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
     Make(Encoding::Mimg, 121, Op::ImageStoreMipPck2, "image_store_mip_pck2", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
     Make(Encoding::Mimg, 122, Op::ImageStoreMipPck4, "image_store_mip_pck4", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
-    Make(Encoding::Mimg, 128, Op::ImageMsaaLoad, "image_msaa_load", {OperandKind::MimgVdata, OperandKind::MimgVaddr}),
     // MTBUF: typed buffers. The opcode is three bits at 16..18; the format
     // fields follow at 19..25, so these eight forms are the whole family.
     Make(Encoding::Mtbuf, 0, Op::TbufferLoadFormatX, "tbuffer_load_format_x",

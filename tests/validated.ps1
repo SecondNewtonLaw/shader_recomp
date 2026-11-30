@@ -17,6 +17,8 @@ param(
     [string]$Fixture = "gfx1030/imagecd",
     [string[]]$Options = @("--user-data-push", "12"),
     [int]$Words = 4,
+    # Extra arguments for SR.VkRun, such as --msaa.
+    [string[]]$RunnerArgs = @(),
     [string]$Configuration = "debug",
     [string]$Icd = ""
 )
@@ -82,10 +84,17 @@ $translate = @("--arch", ($Fixture -split "/")[0], "--stage", $stage, "--test-ab
 & $compiler @translate *> $null
 if ($LASTEXITCODE -ne 0) { throw "the fixture did not translate" }
 
-$output = & $runner $module $Words 2>&1
+$output = & $runner $module $Words @RunnerArgs 2>&1
 $wordLine = ($output | Where-Object { $_ -notmatch "^(Validation|\[Vulkan Loader\]|Objects:|Vk|.*VUID|.*spec states|^\s*\[)" } |
     Where-Object { $_ -match "^\d" } | Select-Object -First 1)
-$errors = @($output | Where-Object { $_ -match "^Validation Error" })
+$lines = @($output | ForEach-Object { $_ })
+$errors = @()
+for ($i = 0; $i -lt $lines.Count; ++$i) {
+    if ($lines[$i] -notmatch "^Validation Error") { continue }
+    # The layer puts the VUID on the first line and the detail on the next few.
+    $detail = $lines[$i..([Math]::Min($i + 3, $lines.Count - 1))] -join " "
+    $errors += $detail
+}
 $performance = @($output | Where-Object { $_ -match "^Validation Performance Warning" })
 
 Write-Host "fixture: $Fixture"
@@ -93,7 +102,7 @@ Write-Host "words:   $wordLine"
 Write-Host "errors:  $($errors.Count)"
 Write-Host "perf:    $($performance.Count)"
 if ($errors.Count -gt 0) {
-    $errors | ForEach-Object { Write-Host $_ }
+    $errors | ForEach-Object { Write-Host "- $_" }
     exit 1
 }
 Write-Host "PASS: no validation error"

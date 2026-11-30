@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 968 of its 1022 decoded opcodes (of 1149 in the
-   XML), gfx1030 968 of 1022 (of 1153), gfx1200 1589 of 1713 decoded (the
+   count beside it: gfx10 lifts 968 of its 1021 decoded opcodes (of 1149 in the
+   XML), gfx1030 968 of 1021 (of 1153), gfx1200 1589 of 1712 decoded (the
    table carries aliases of instructions the XML counts once, which is why the
    the VOPC compare forms and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). The counting itself had to be fixed before those
@@ -549,20 +549,28 @@ Each phase ends with something executable, not with a table entry.
    unlifted: it reached the sample branch through the offset rule with no
    reference and mode zero, so it sampled like a plain offset sample. It takes the
    same path now.
-   `image_msaa_load` is refused with `SR-GFX-LIFT-107`, and the reason is a
-   measurement that stops short. The assembler settles its shape: `dim:2d_msaa`
-   is required (`dim:2d` is rejected with "invalid dim; must be MSAA type"), the
-   destination is one register per dmask bit - four for `dmask:0xf` - and the
-   address block is three dwords, since two are refused and four are refused. The
-   ISA description says the third dword is a "user-specified fragment ID", and
-   neither it nor the ISA XML says what that selects. SPIR-V reads one sample per
-   `OpImageRead`, chosen by its `Sample` operand, so the lift turns on that
-   question: if the dmask bits name the samples the dword is unused, and if the
-   dword names the sample the bits are something else. Guessing either way
-   samples the wrong texel when the other is right, and only a vendor driver or
-   the ISA operand description can settle it, so it is refused rather than
-   guessed. The refusal is keyed on the mnemonic so the coverage report keeps
-   counting it as unlifted.
+   `image_msaa_load` is not an opcode at all. The assembler encodes it as
+   `IMAGE_LOAD` - opcode 0, the same as a plain load - with the `2D_MSAA`
+   dimension, and the table carried a fabricated entry at opcode 128 that no
+   encoding produces; it also claimed an opcode that belongs to another MIMG
+   instruction. That entry is gone, and the lift now recognises the form from the
+   decoded dimension: a 2D_MSAA load reads samples, its dmask bits name samples
+   rather than components, and SPIR-V reads one sample per `OpImageRead` through a
+   `Sample` operand.
+   It is refused with `SR-GFX-LIFT-107` for a plumbing reason, not a semantic one.
+   The declaration and the read were written - `OpTypeImage` with the MS operand
+   set to 1 and format R32f, `OpImageRead` with the `Sample` image operand - and
+   SPIR-V then requires the `StorageImageMultisample` capability. The emitter does
+   not get that capability into the module: adding `Op(OpCapability, {25})` next
+   to `OpCapability Shader`, even unconditionally, leaves the words without it,
+   while the surrounding capability statements do reach them, and the header code
+   demonstrably runs (a temporary print at the same site fires twice per emit).
+   That is an emitter-path question to answer with the words in hand, so the
+   lift is refused and the measured encoding recorded rather than shipped with a
+   module that fails validation. The harness side is also part-written and
+   reverted: a four-sample storage surface needs a multisampled view, the
+   `shaderStorageImageMultisample` feature, and a clear rather than an upload,
+   because a buffer-to-image copy cannot address a sample.
    The clamp on a gradient sample is refused with `SR-GFX-LIFT-104`. The clamp
    is a ceiling on the level and SPIR-V states only a floor (`MinLod`); the
    implicit-level clamp forms still lift in a compute stage because the level

@@ -4362,6 +4362,23 @@ private:
                 instruction.pc));
         }
 
+        // A multisampled load is IMAGE_LOAD with the 2D_MSAA dimension, not an
+        // opcode of its own: the assembler encodes `image_msaa_load` exactly that
+        // way, and the decoded dim says so. Its dmask bits name samples rather
+        // than components, and SPIR-V reads one sample per OpImageRead through a
+        // Sample operand, so lifting it as a plain load would read the wrong
+        // thing. The mapping needs a capability this backend does not yet emit
+        // (StorageImageMultisample), so the form is refused rather than
+        // mis-lifted.
+        if (instruction.op == Op::ImageLoad && instruction.imageDim == 6)
+        {
+            return std::unexpected(LiftError(
+                "SR-GFX-LIFT-107",
+                "a 2D_MSAA image load reads samples, and the multisampled storage capability is not "
+                "emitted yet, so the form is refused rather than read as a single-sample texel",
+                instruction.pc));
+        }
+
         // A `_cl` on a sample whose gradients the program supplies cannot be
         // spelled. The clamp is a ceiling on the level and SPIR-V states only a
         // floor (MinLod). The implicit-level clamp lifts in a compute stage
