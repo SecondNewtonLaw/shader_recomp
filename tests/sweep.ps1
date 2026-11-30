@@ -136,7 +136,7 @@ foreach ($case in $cases) {
         $name = $_.BaseName
         $stage = "compute"
         if ($name -eq "triangle" -or $name -eq "empty") { $stage = "vertex" }
-        if ($name -eq "solid" -or $name -eq "imagesamplebfrag") { $stage = "fragment" }
+        if ($name -eq "solid" -or $name -eq "imagesamplebfrag" -or $name -eq "interppair") { $stage = "fragment" }
         if ($name -eq "geometry" -or $name -eq "geometry_read" -or $name -eq "geometry_staged") { $stage = "geometry" }
         if ($name -eq "meshngg" -or $name -eq "meshngg2" -or $name -eq "meshnggalloc") { $stage = "mesh" }
 
