@@ -27,6 +27,8 @@ struct ExecutionResult
     // Mesh: published vertices (x, y, z, w) by index, triangles by index, and
     // the counts the shader announced.
     std::vector<std::array<float, 4>> meshVertices;
+    // Per vertex, the outputs a program publishes at locations 0..3.
+    std::vector<std::array<std::array<float, 4>, 4>> meshAttributes;
     std::vector<std::array<std::uint32_t, 3>> meshPrimitives;
     std::uint32_t meshVertexCount = 0;
     std::uint32_t meshPrimitiveCount = 0;

@@ -2493,6 +2493,16 @@ TEST_CASE("a mesh publishes what the program exported", "[gfx][mesh]")
     }
     REQUIRE(execution->meshPrimitiveCount == 2u);
     REQUIRE(execution->meshPrimitives.size() == 2u);
+
+    // The register past the position is the fixture's colour, published as the
+    // output at location 0 - the same value at every vertex.
+    REQUIRE(execution->meshAttributes.size() == 4u);
+    for (std::size_t vertex = 0; vertex < 4; ++vertex)
+    {
+        INFO("vertex " << vertex);
+        REQUIRE(execution->meshAttributes[vertex][0] ==
+                std::array<float, 4>{1.0f, 0.0f, 0.0f, 1.0f});
+    }
     REQUIRE(execution->meshPrimitives[0] == std::array<std::uint32_t, 3>{0u, 1u, 2u});
     REQUIRE(execution->meshPrimitives[1] == std::array<std::uint32_t, 3>{1u, 2u, 3u});
     REQUIRE(execution->buffer.at(0) == 0x600Du);

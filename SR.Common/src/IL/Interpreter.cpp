@@ -792,6 +792,22 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                     result.meshVertices[index] = vertex;
                     break;
                 }
+                if (id == IntrinsicId::MeshVertexAttribute)
+                {
+                    const auto index = static_cast<std::size_t>(read(instruction.operands[0]));
+                    const auto location = static_cast<std::size_t>(read(instruction.operands[1])) & 3u;
+                    std::array<float, 4> attribute{};
+                    for (std::uint32_t c = 0; c < 4; ++c)
+                    {
+                        const ValueId value = instruction.operands[2 + c];
+                        attribute[c] = static_cast<float>(
+                            AsFloat(read(value), module.types.Get(function.values[value].type)));
+                    }
+                    if (result.meshAttributes.size() <= index)
+                        result.meshAttributes.resize(index + 1);
+                    result.meshAttributes[index][location] = attribute;
+                    break;
+                }
                 if (id == IntrinsicId::MeshPrimitiveVertices)
                 {
                     const auto index = static_cast<std::size_t>(read(instruction.operands[0]));

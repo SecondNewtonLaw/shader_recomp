@@ -54,6 +54,8 @@ enum class IntrinsicId : std::uint16_t
     Clock,
     SetMeshOutputs,
     MeshVertexPosition,
+    // A per-vertex output at a location: index, location and four components.
+    MeshVertexAttribute,
     MeshPrimitiveVertices,
     Sleep,
     Yield,

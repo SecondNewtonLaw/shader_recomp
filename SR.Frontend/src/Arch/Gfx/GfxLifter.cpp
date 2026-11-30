@@ -6459,6 +6459,28 @@ private:
                                 {emitted, components[0], components[1], components[2], components[3]},
                                 IL::NoPayload,
                                 instruction.pc);
+        // Registers past the position are the program's own outputs: each
+        // becomes a mesh vertex attribute at the location the geometry path
+        // gives it, so a program that exports a colour publishes one.
+        for (std::uint32_t reg = 1; reg < registers && reg <= 4; ++reg)
+        {
+            IL::ValueId attribute[4] = {};
+            for (std::uint32_t component = 0; component < 4; ++component)
+            {
+                const IL::ValueId index = StagedIndex(instruction, emitted, reg, component, registers);
+                attribute[component] = m_builder.IntrinsicValue(f32,
+                                                                IL::IntrinsicId::GeometryStageLoad,
+                                                                {index},
+                                                                IL::NoPayload,
+                                                                instruction.pc,
+                                                                false);
+            }
+            m_builder.IntrinsicVoid(IL::IntrinsicId::MeshVertexAttribute,
+                                    {emitted, m_builder.ConstantU32(reg - 1), attribute[0],
+                                     attribute[1], attribute[2], attribute[3]},
+                                    IL::NoPayload,
+                                    instruction.pc);
+        }
         const IL::ValueId next = Bin(instruction, IL::BinaryOp::IAdd, emitted, m_builder.ConstantU32(1));
         m_builder.Store(GeometryEmittedSlot(), next, instruction.pc);
         return {};

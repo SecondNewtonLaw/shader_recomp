@@ -64,6 +64,7 @@ constexpr std::array<IntrinsicSpec, static_cast<std::size_t>(IntrinsicId::Count)
     Make(IntrinsicId::Clock, "clock.read", 0, 0, 1, 1, Effect::ReadMemory),
     Make(IntrinsicId::SetMeshOutputs, "mesh.outputs", 2, 2, 0, 0, Effect::None),
     Make(IntrinsicId::MeshVertexPosition, "mesh.vertex", 5, 5, 0, 0, Effect::None),
+    Make(IntrinsicId::MeshVertexAttribute, "mesh.vertex.attribute", 6, 6, 0, 0, Effect::WriteMemory),
     Make(IntrinsicId::MeshPrimitiveVertices, "mesh.primitive", 4, 4, 0, 0, Effect::None),
     Make(IntrinsicId::Sleep, "sleep", 0, 1, 0, 0, Effect::None),
     Make(IntrinsicId::Yield, "yield", 0, 0, 0, 0, Effect::None),

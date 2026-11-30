@@ -322,6 +322,8 @@ public:
             // The entry point names the mesh outputs, so their ids exist before
             // the declarations are emitted.
             m_meshVerticesVar = NewId();
+            m_meshAttributeStruct = NewId();
+            m_meshAttributesVar = NewId();
             m_meshPrimitivesVar = NewId();
             m_meshVertexStruct = NewId();
         }
@@ -1097,6 +1099,19 @@ private:
         Op(OpTypePointer, {m_meshVertexPointer, 3 /* Output */, m_meshVertexVector});
         Op(OpVariable, {vertexArrayPointer, m_meshVerticesVar, 3 /* Output */});
 
+        // The program's own per-vertex outputs are a second Block, because a
+        // structure that carries a BuiltIn member may not mix in plain ones.
+        // Four locations are declared; a program that exports none costs an
+        // unused variable.
+        Op(OpTypeStruct,
+           {m_meshAttributeStruct, m_meshVertexVector, m_meshVertexVector, m_meshVertexVector,
+            m_meshVertexVector});
+        const std::uint32_t attributeArray = NewId();
+        Op(OpTypeArray, {attributeArray, m_meshAttributeStruct, *vertices});
+        const std::uint32_t attributeArrayPointer = NewId();
+        Op(OpTypePointer, {attributeArrayPointer, 3 /* Output */, attributeArray});
+        Op(OpVariable, {attributeArrayPointer, m_meshAttributesVar, 3 /* Output */});
+
         const std::uint32_t primitiveArray = NewId();
         Op(OpTypeArray, {primitiveArray, m_meshPrimitiveVector, *primitives});
         const std::uint32_t primitiveArrayPointer = NewId();
@@ -1752,6 +1767,7 @@ private:
         if (m_module.stage == IL::Stage::Mesh)
         {
             operands.push_back(m_meshVerticesVar);
+            operands.push_back(m_meshAttributesVar);
             operands.push_back(m_meshPrimitivesVar);
         }
         for (const SpecialVariable& entry : m_special)
@@ -1820,6 +1836,9 @@ private:
         {
             Op(OpDecorate, {m_meshVertexStruct, 2 /* Block */});
             Op(OpMemberDecorate, {m_meshVertexStruct, 0, 11 /* BuiltIn */, 0 /* Position */});
+            Op(OpDecorate, {m_meshAttributeStruct, 2 /* Block */});
+            for (std::uint32_t location = 0; location < 4; ++location)
+                Op(OpMemberDecorate, {m_meshAttributeStruct, location, 30 /* Location */, location});
             Op(OpDecorate, {m_meshPrimitivesVar, 5271 /* PerPrimitiveEXT */});
         }
 
@@ -4209,6 +4228,38 @@ private:
         }
 
         if (instruction.op == IL::Op::Intrinsic &&
+            instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::MeshVertexAttribute))
+        {
+            if (instruction.operands.size() != 6)
+                return std::unexpected(EmitError(
+                    "SR-SPV-131", "a mesh vertex attribute needs its index, location and four components",
+                    instruction.sourcePc));
+            const auto index = ValueId(function, instruction.operands[0]);
+            const auto location = ValueId(function, instruction.operands[1]);
+            if (!index || !location)
+                return std::unexpected(
+                    EmitError("SR-SPV-132", "invalid mesh attribute index", instruction.sourcePc));
+            std::vector<std::uint32_t> components;
+            for (std::uint32_t c = 0; c < 4; ++c)
+            {
+                const auto component = ValueId(function, instruction.operands[2 + c]);
+                if (!component)
+                    return std::unexpected(EmitError(
+                        "SR-SPV-132", "invalid mesh attribute component", instruction.sourcePc));
+                components.push_back(*component);
+            }
+            // The location selects the member of the attribute block.
+            const std::uint32_t pointer = NewId();
+            Op(OpAccessChain,
+               {m_meshVertexPointer, pointer, m_meshAttributesVar, *index, *location});
+            const std::uint32_t attribute = NewId();
+            Op(OpCompositeConstruct,
+               {m_meshVertexVector, attribute, components[0], components[1], components[2], components[3]});
+            Op(OpStore, {pointer, attribute});
+            return {};
+        }
+
+        if (instruction.op == IL::Op::Intrinsic &&
             instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::MeshPrimitiveVertices))
         {
             if (instruction.operands.size() != 4)
@@ -4854,6 +4905,8 @@ private:
     // Mesh outputs: the vertex array (a Block struct with the Position builtin)
     // and the primitive index array, with the pointers the stores use.
     std::uint32_t m_meshVerticesVar = 0;
+    std::uint32_t m_meshAttributeStruct = 0;
+    std::uint32_t m_meshAttributesVar = 0;
     std::uint32_t m_meshPrimitivesVar = 0;
     std::uint32_t m_meshVertexStruct = 0;
     std::uint32_t m_meshVertexVector = 0;
