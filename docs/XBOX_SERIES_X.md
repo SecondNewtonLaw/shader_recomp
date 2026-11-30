@@ -313,12 +313,20 @@ Each phase ends with something executable, not with a table entry.
    0x43004000 for the loaded word, for the surface after the store and for the
    reload; the software run went from 73 modules executed with 27 unsupported to
    76 with 24.
-   That change also made `tbufferstore` executable there for the first time, and
-   it disagrees with the interpreter on its first dword: the interpreter requires
-   0x00BFFF80 (8_8_8_8_UNORM: 128, 255, 191, 0 after the partial store) and the
-   device prints 0x00C00000. That is an open defect in the UNORM narrowing or in
-   the partial-store keep mask, found by the emulation rather than caused by it,
-   and it is the next thing to fix.
+   That change also made `tbufferstore` executable there for the first time. An
+   earlier note here recorded it as disagreeing with the interpreter
+   (0x00C00000 against 0x00BFFF80); that was wrong, and the number came from a
+   module translated before the last conversion fix, not from a run. With the
+   current binary the device prints 0x00BFFF80, 0x43004000, 0x8000FFFF and
+   0x00004000 - exactly the four words the test requires - and the two isolated
+   stores reproduce their own words as well.
+   The round trip through both emulations is the identity for every normal value
+   and for both infinities, and it is *not* the identity where the hardware is
+   not either: a subnormal half flushes to a signed zero. A NaN used to come back
+   as an infinity, because the narrowing checked the exponent alone; the mantissa
+   now decides, so 0x7E00 round trips as 0x7E00 and the payload survives. The
+   device runs of 0x7E007E00, 0x7C007C00, 0x3C00C000, 0x7BFF4300 and 0x00005555
+   all return their seed, and the interpreter test requires the same five.
    The `pck` family stays refused, and not for want of effort: its register
    packing (how many 8- or 16-bit components share a dword) is not in the ISA
    XML, and a software device can only execute the layout this backend emits, so

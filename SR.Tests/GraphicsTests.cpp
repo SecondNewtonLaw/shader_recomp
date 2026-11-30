@@ -1263,6 +1263,24 @@ TEST_CASE("a d16 typed access packs two halves per register", "[gfx][buffers]")
     REQUIRE(execution->buffer.at(2) == 0x43004000u);
     REQUIRE(execution->buffer.at(1) == 0x43004000u);
 
+    // The emulated conversions round trip for every normal value, and an
+    // all-ones exponent keeps its meaning: a NaN stays a NaN rather than
+    // collapsing to an infinity.
+    for (const std::uint32_t seed : {0x7E007E00u, 0x7C007C00u, 0x3C00C000u, 0x7BFF4300u, 0x00005555u})
+    {
+        SR::IL::ExecutionOptions roundTrip;
+        roundTrip.testBuffer[0] = seed;
+        const auto replay = SR::IL::Interpret(*module, roundTrip);
+        std::string replayError;
+        if (!replay)
+            replayError = SR::ToString(replay.error());
+        INFO("seed 0x" << std::hex << seed);
+        INFO(replayError);
+        REQUIRE(replay.has_value());
+        REQUIRE(replay->buffer.at(0) == seed);
+        REQUIRE(replay->buffer.at(2) == seed);
+    }
+
     const auto emission = SR::Backend::Reemit(*module);
     std::string emissionError;
     if (!emission)

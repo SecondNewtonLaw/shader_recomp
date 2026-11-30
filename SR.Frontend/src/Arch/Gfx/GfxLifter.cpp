@@ -4040,6 +4040,19 @@ private:
         const IL::ValueId infinity =
             Bin(instruction, IL::BinaryOp::Or, sign, m_builder.ConstantU32(0x7C00u));
         result = m_builder.SelectValue(u32, overflows, infinity, result, false);
+        // An all-ones exponent is an infinity or a NaN: the mantissa decides, so
+        // a NaN keeps its payload instead of collapsing to an infinity.
+        const IL::ValueId nonFinite =
+            m_builder.CompareValue(IL::CompareOp::UEq, exponent, m_builder.ConstantU32(255u), false);
+        const IL::ValueId mantissaZero =
+            m_builder.CompareValue(IL::CompareOp::UEq, mantissa, m_builder.ConstantU32(0u), false);
+        const IL::ValueId quietNan =
+            Bin(instruction, IL::BinaryOp::Or, infinity,
+                Bin(instruction, IL::BinaryOp::Or, m_builder.ConstantU32(0x0200u),
+                    Bin(instruction, IL::BinaryOp::LShr, mantissa, m_builder.ConstantU32(13))));
+        const IL::ValueId nonFiniteValue =
+            m_builder.SelectValue(u32, mantissaZero, infinity, quietNan, false);
+        result = m_builder.SelectValue(u32, nonFinite, nonFiniteValue, result, false);
         return result;
     }
 
