@@ -34,7 +34,8 @@ void PrintUsage()
               << "         --gs-input <points|lines|lines-adj|triangles|triangles-adj>,\n"
               << "         --gs-output <points|line-strip|triangle-strip>, --gs-vertices <n>,\n"
               << "         --gs-output-registers <n>, --image-format <r32ui>,\n"
-              << "         --buffer-format <number << 4 | data>, --mesh.\n";
+              << "         --buffer-format <number << 4 | data>,\n"
+              << "         --buffer-abi <device|ssbo>, --mesh.\n";
 }
 
 std::vector<std::uint8_t> ReadFile(const std::string& path, bool& ok)
@@ -93,6 +94,8 @@ int main(int argc, char** argv)
     std::uint32_t geometryRegisters = 0;
     std::uint8_t imageFormat = 0;
     std::uint32_t bufferFormat = 0;
+    SR::Frontend::Gfx::LiftOptions::BufferAbi bufferAbi =
+        SR::Frontend::Gfx::LiftOptions::BufferAbi::Device;
     bool mesh = false;
 
     for (int i = 1; i < argc; ++i)
@@ -207,6 +210,21 @@ int main(int argc, char** argv)
         if (argument == "--gs-vertices" && i + 1 < argc)
         {
             geometryVertices = static_cast<std::uint32_t>(std::stoul(argv[++i]));
+            continue;
+        }
+
+        if (argument == "--buffer-abi" && i + 1 < argc)
+        {
+            const std::string value = argv[++i];
+            if (value == "ssbo")
+                bufferAbi = SR::Frontend::Gfx::LiftOptions::BufferAbi::Ssbo;
+            else if (value == "device")
+                bufferAbi = SR::Frontend::Gfx::LiftOptions::BufferAbi::Device;
+            else
+            {
+                std::cerr << "unknown buffer ABI: " << value << "\n";
+                return 1;
+            }
             continue;
         }
 
@@ -346,6 +364,7 @@ int main(int argc, char** argv)
     liftOptions.geometryOutputRegisters = geometryRegisters;
     liftOptions.imageFormat = imageFormat;
     liftOptions.bufferFormat = bufferFormat;
+    liftOptions.bufferAbi = bufferAbi;
     liftOptions.mesh = mesh;
     auto module = SR::Frontend::Gfx::Lift(*shader, arch->arch, "main", liftOptions);
     if (!module)

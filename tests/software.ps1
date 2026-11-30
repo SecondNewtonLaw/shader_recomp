@@ -62,8 +62,14 @@ $options = @{
     "controlflow" = @()
     "divfix" = @()
     "dsmisc" = @()
-    "buffernarrow" = @("--user-data-push", "4")
+    "buffernarrow" = @("--user-data-push", "4", "--buffer-abi", "ssbo")
     "memory" = @()
+    "bufferwide" = @("--user-data-push", "4", "--buffer-abi", "ssbo")
+    "tbufferfmt" = @("--user-data-push", "4", "--buffer-abi", "ssbo")
+    "tbufferstore" = @("--user-data-push", "4", "--buffer-abi", "ssbo")
+    "tbufferxyzw" = @("--user-data-push", "4", "--buffer-abi", "ssbo")
+    "tbuffer" = @("--user-data-push", "4", "--buffer-abi", "ssbo")
+    "typedmubuf" = @("--user-data-push", "5", "--buffer-format", "56", "--buffer-abi", "ssbo")
 }
 
 $ran = 0

@@ -48,6 +48,23 @@ struct LiftOptions
     // descriptor names it and is runtime data, so the pipeline states it; zero
     // means unstated and such an access is refused rather than guessed.
     std::uint32_t bufferFormat = 0;
+    // How a buffer access addresses its data.
+    //
+    // Device: the descriptor's base plus the byte offset, read through a
+    // physical pointer - the GPU's own model, and the only one a buffer atomic
+    // can use.
+    //
+    // Ssbo: under the test ABI the descriptor *is* the harness buffer at
+    // binding 0, so the byte offset indexes that buffer directly and no
+    // physical pointer is formed. A software Vulkan device implements this and
+    // not the first, so a buffer fixture can be executed without the vendor
+    // driver.
+    enum class BufferAbi
+    {
+        Device,
+        Ssbo,
+    };
+    BufferAbi bufferAbi = BufferAbi::Device;
     // Publish the emitted vertices as a mesh instead of a geometry stream: the
     // module becomes a MeshEXT module and the staged position of each emitted
     // vertex goes to the vertex array. An NGG program is not distinguishable

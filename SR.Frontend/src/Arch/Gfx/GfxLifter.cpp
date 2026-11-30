@@ -3636,52 +3636,61 @@ private:
             return std::unexpected(
                 LiftError("SR-GFX-LIFT-095", "typed buffer access has too few operands", instruction.pc));
 
-        const std::uint32_t srsrc = instruction.bufferSrsrc;
-        if (static_cast<std::size_t>(srsrc) + 1 >= m_options.userData.size())
+        // Under the test ABI the descriptor is the test buffer itself: the buffer
+        // is addressed from zero, no descriptor word is read, and the access goes
+        // through the SSBO rather than a machine address.
+        IL::ValueId base = m_builder.ConstantU64(0);
+        if (m_options.bufferAbi != LiftOptions::BufferAbi::Ssbo)
         {
-            return std::unexpected(LiftError("SR-GFX-LIFT-096",
-                                             "typed buffer descriptor s" + std::to_string(srsrc) +
-                                                 " is not in the user data",
-                                             instruction.pc));
+            const std::uint32_t srsrc = instruction.bufferSrsrc;
+            if (static_cast<std::size_t>(srsrc) + 1 >= m_options.userData.size())
+            {
+                return std::unexpected(LiftError("SR-GFX-LIFT-096",
+                                                 "typed buffer descriptor s" + std::to_string(srsrc) +
+                                                     " is not in the user data",
+                                                 instruction.pc));
+            }
+
+            const auto low = ReadSgprBits(srsrc, instruction.pc);
+            if (!low)
+                return std::unexpected(low.error());
+            const auto high = ReadSgprBits(srsrc + 1, instruction.pc);
+            if (!high)
+                return std::unexpected(high.error());
+
+            const IL::ValueId low64 =
+                m_builder.ConvertValue(m_module.types.U64(), IL::ConvertOp::ZExt, *low, true);
+            const IL::ValueId highMasked =
+                m_builder.Emit(m_module.types.U32(),
+                               IL::Op::Binary,
+                               static_cast<std::uint16_t>(IL::BinaryOp::And),
+                               {*high, m_builder.ConstantU32(0xFFFFu)},
+                               {},
+                               IL::NoPayload,
+                               instruction.pc,
+                               static_cast<std::uint16_t>(instruction.op),
+                               true);
+            const IL::ValueId high64 =
+                m_builder.ConvertValue(m_module.types.U64(), IL::ConvertOp::ZExt, highMasked, true);
+            const IL::ValueId highShifted = m_builder.Emit(m_module.types.U64(),
+                                                           IL::Op::Binary,
+                                                           static_cast<std::uint16_t>(IL::BinaryOp::Shl),
+                                                           {high64, m_builder.ConstantU64(32)},
+                                                           {},
+                                                           IL::NoPayload,
+                                                           instruction.pc,
+                                                           static_cast<std::uint16_t>(instruction.op),
+                                                           true);
+            base = m_builder.Emit(m_module.types.U64(),
+                                  IL::Op::Binary,
+                                  static_cast<std::uint16_t>(IL::BinaryOp::Or),
+                                  {low64, highShifted},
+                                  {},
+                                  IL::NoPayload,
+                                  instruction.pc,
+                                  static_cast<std::uint16_t>(instruction.op),
+                                  true);
         }
-
-        const auto low = ReadSgprBits(srsrc, instruction.pc);
-        if (!low)
-            return std::unexpected(low.error());
-        const auto high = ReadSgprBits(srsrc + 1, instruction.pc);
-        if (!high)
-            return std::unexpected(high.error());
-
-        const IL::ValueId low64 = m_builder.ConvertValue(m_module.types.U64(), IL::ConvertOp::ZExt, *low, true);
-        const IL::ValueId highMasked = m_builder.Emit(m_module.types.U32(),
-                                                      IL::Op::Binary,
-                                                      static_cast<std::uint16_t>(IL::BinaryOp::And),
-                                                      {*high, m_builder.ConstantU32(0xFFFFu)},
-                                                      {},
-                                                      IL::NoPayload,
-                                                      instruction.pc,
-                                                      static_cast<std::uint16_t>(instruction.op),
-                                                      true);
-        const IL::ValueId high64 =
-            m_builder.ConvertValue(m_module.types.U64(), IL::ConvertOp::ZExt, highMasked, true);
-        const IL::ValueId highShifted = m_builder.Emit(m_module.types.U64(),
-                                                       IL::Op::Binary,
-                                                       static_cast<std::uint16_t>(IL::BinaryOp::Shl),
-                                                       {high64, m_builder.ConstantU64(32)},
-                                                       {},
-                                                       IL::NoPayload,
-                                                       instruction.pc,
-                                                       static_cast<std::uint16_t>(instruction.op),
-                                                       true);
-        const IL::ValueId base = m_builder.Emit(m_module.types.U64(),
-                                                IL::Op::Binary,
-                                                static_cast<std::uint16_t>(IL::BinaryOp::Or),
-                                                {low64, highShifted},
-                                                {},
-                                                IL::NoPayload,
-                                                instruction.pc,
-                                                static_cast<std::uint16_t>(instruction.op),
-                                                true);
 
         const auto vaddr = ReadBits(instruction.operands[1], instruction.pc);
         if (!vaddr)
@@ -3693,43 +3702,35 @@ private:
         if (!soffset)
             return std::unexpected(soffset.error());
 
-        IL::ValueId address = m_builder.Emit(m_module.types.U64(),
-                                             IL::Op::Binary,
-                                             static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
-                                             {base, m_builder.ConvertValue(m_module.types.U64(), IL::ConvertOp::ZExt,
-                                                                           *vaddr, false)},
-                                             {},
-                                             IL::NoPayload,
-                                             instruction.pc,
-                                             static_cast<std::uint16_t>(instruction.op),
-                                             false);
-        address = m_builder.Emit(m_module.types.U64(),
-                                 IL::Op::Binary,
-                                 static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
-                                 {address,
-                                  m_builder.ConvertValue(m_module.types.U64(), IL::ConvertOp::ZExt, *soffset, true)},
-                                 {},
-                                 IL::NoPayload,
-                                 instruction.pc,
-                                 static_cast<std::uint16_t>(instruction.op),
-                                 false);
-        if (instruction.bufferOffset != 0)
+        const bool ssboAbi = m_options.bufferAbi == LiftOptions::BufferAbi::Ssbo;
+        IL::ValueId address = m_builder.Emit(
+            BufferAddressType(),
+            IL::Op::Binary,
+            static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
+            {ssboAbi ? *vaddr
+                     : m_builder.ConvertValue(m_module.types.U64(), IL::ConvertOp::ZExt, *vaddr, false),
+             ssboAbi ? *soffset
+                     : m_builder.ConvertValue(m_module.types.U64(), IL::ConvertOp::ZExt, *soffset, true)},
+            {},
+            IL::NoPayload,
+            instruction.pc,
+            static_cast<std::uint16_t>(instruction.op),
+            false);
+        if (!ssboAbi)
         {
-            address = m_builder.Emit(m_module.types.U64(),
-                                     IL::Op::Binary,
-                                     static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
-                                     {address, m_builder.ConstantU64(instruction.bufferOffset)},
-                                     {},
-                                     IL::NoPayload,
-                                     instruction.pc,
-                                     static_cast<std::uint16_t>(instruction.op),
-                                     false);
+            address = Bin(instruction, IL::BinaryOp::IAdd, base, address, m_module.types.U64());
         }
+        if (instruction.bufferOffset != 0)
+            address = BufferAddressAdd(instruction, address, instruction.bufferOffset);
 
         const Operand& data = instruction.operands[0];
         if (isStore)
             return StoreTypedBuffer(instruction, *format, address, data, components);
 
+        // One load per dword: several components share it, and a module that
+        // loaded the same address once per component repeats work for nothing.
+        std::array<IL::ValueId, 4> loadedDwords = {IL::InvalidValue, IL::InvalidValue,
+                                                   IL::InvalidValue, IL::InvalidValue};
         for (std::uint32_t component = 0; component < components; ++component)
         {
             const std::uint32_t bitOffset = format->bitOffsets[component];
@@ -3739,27 +3740,14 @@ private:
 
             IL::ValueId element = address;
             if (dwordIndex != 0)
-            {
-                element = m_builder.Emit(m_module.types.U64(),
-                                         IL::Op::Binary,
-                                         static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
-                                         {address, m_builder.ConstantU64(4ull * dwordIndex)},
-                                         {},
-                                         IL::NoPayload,
-                                         instruction.pc,
-                                         static_cast<std::uint16_t>(instruction.op),
-                                         false);
-            }
+                element = BufferAddressAdd(instruction, address, 4u * dwordIndex);
 
             Operand slot = data;
             slot.value += component;
 
-            const IL::ValueId raw = m_builder.IntrinsicValue(m_module.types.U32(),
-                                                             IL::IntrinsicId::DeviceLoad,
-                                                             {element},
-                                                             IL::NoPayload,
-                                                             instruction.pc,
-                                                             false);
+            if (loadedDwords[dwordIndex] == IL::InvalidValue)
+                loadedDwords[dwordIndex] = BufferLoadAt(instruction, element);
+            const IL::ValueId raw = loadedDwords[dwordIndex];
             IL::ValueId shifted = raw;
             if (shift != 0)
                 shifted = Bin(instruction, IL::BinaryOp::LShr, raw, m_builder.ConstantU32(shift));
@@ -3839,39 +3827,21 @@ private:
         {
             IL::ValueId element = address;
             if (dwordIndex != 0)
-            {
-                element = m_builder.Emit(m_module.types.U64(),
-                                         IL::Op::Binary,
-                                         static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
-                                         {address, m_builder.ConstantU64(4ull * dwordIndex)},
-                                         {},
-                                         IL::NoPayload,
-                                         instruction.pc,
-                                         static_cast<std::uint16_t>(instruction.op),
-                                         false);
-            }
+                element = BufferAddressAdd(instruction, address, 4u * dwordIndex);
 
             const std::uint32_t kept = keep[dwordIndex];
             IL::ValueId word = value[dwordIndex] == IL::InvalidValue ? m_builder.ConstantU32(0)
                                                                      : value[dwordIndex];
             if (kept != 0xFFFFFFFFu)
             {
-                const IL::ValueId old = m_builder.IntrinsicValue(m_module.types.U32(),
-                                                                 IL::IntrinsicId::DeviceLoad,
-                                                                 {element},
-                                                                 IL::NoPayload,
-                                                                 instruction.pc,
-                                                                 false);
+                const IL::ValueId old = BufferLoadAt(instruction, element);
                 const IL::ValueId previous =
                     kept == 0u ? m_builder.ConstantU32(0)
                                : Bin(instruction, IL::BinaryOp::And, old, m_builder.ConstantU32(kept));
                 word = kept == 0u ? word : Bin(instruction, IL::BinaryOp::Or, previous, word);
             }
 
-            const IL::ValueId guard = CurrentGuard(instruction.pc);
-            m_builder.IntrinsicVoid(IL::IntrinsicId::DeviceStore, {element, word}, IL::NoPayload,
-                                    instruction.pc);
-            ApplyGuard(instruction.pc, guard);
+            BufferStoreAt(instruction, element, word);
         }
         return {};
     }
@@ -4488,6 +4458,10 @@ private:
             return StoreTypedBuffer(instruction, *format, address, instruction.operands[0], components);
 
         const Operand& data0 = instruction.operands[0];
+        // One load per dword: several components share it, and a module that
+        // loaded the same address once per component repeats work for nothing.
+        std::array<IL::ValueId, 4> loadedDwords = {IL::InvalidValue, IL::InvalidValue,
+                                                   IL::InvalidValue, IL::InvalidValue};
         for (std::uint32_t component = 0; component < components; ++component)
         {
             const std::uint32_t bitOffset = format->bitOffsets[component];
@@ -4497,20 +4471,14 @@ private:
 
             IL::ValueId element = address;
             if (dwordIndex != 0)
-            {
-                element = Bin(instruction, IL::BinaryOp::IAdd, address,
-                              m_builder.ConstantU64(4ull * dwordIndex), m_module.types.U64());
-            }
+                element = BufferAddressAdd(instruction, address, 4u * dwordIndex);
 
             Operand slot = data0;
             slot.value += component;
 
-            const IL::ValueId raw = m_builder.IntrinsicValue(m_module.types.U32(),
-                                                             IL::IntrinsicId::DeviceLoad,
-                                                             {element},
-                                                             IL::NoPayload,
-                                                             instruction.pc,
-                                                             false);
+            if (loadedDwords[dwordIndex] == IL::InvalidValue)
+                loadedDwords[dwordIndex] = BufferLoadAt(instruction, element);
+            const IL::ValueId raw = loadedDwords[dwordIndex];
             IL::ValueId shifted = raw;
             if (shift != 0)
                 shifted = Bin(instruction, IL::BinaryOp::LShr, raw, m_builder.ConstantU32(shift));
@@ -4840,42 +4808,56 @@ private:
         const IL::ValueId soffset64 =
             m_builder.ConvertValue(m_module.types.U64(), IL::ConvertOp::ZExt, *soffset, true);
 
-        IL::ValueId sum = m_builder.Emit(m_module.types.U64(),
-                                         IL::Op::Binary,
-                                         static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
-                                         {base, vaddr64},
-                                         {},
-                                         IL::NoPayload,
-                                         instruction.pc,
-                                         static_cast<std::uint16_t>(instruction.op),
-                                         false);
-        sum = m_builder.Emit(m_module.types.U64(),
-                             IL::Op::Binary,
-                             static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
-                             {sum, soffset64},
-                             {},
-                             IL::NoPayload,
-                             instruction.pc,
-                             static_cast<std::uint16_t>(instruction.op),
-                             false);
+        // The byte offset inside the descriptor's buffer, before any base. The
+        // test-buffer ABI keeps it in 32 bits: the buffer is small, and a machine
+        // address is the only thing that needs 64.
+        const bool ssboAbi = m_options.bufferAbi == LiftOptions::BufferAbi::Ssbo;
+        IL::ValueId byteOffset = m_builder.Emit(
+            BufferAddressType(),
+            IL::Op::Binary,
+            static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
+            {ssboAbi ? *vaddr : vaddr64, ssboAbi ? *soffset : soffset64},
+            {},
+            IL::NoPayload,
+            instruction.pc,
+            static_cast<std::uint16_t>(instruction.op),
+            false);
         if (instruction.bufferOffset != 0)
-        {
-            sum = m_builder.Emit(m_module.types.U64(),
-                                 IL::Op::Binary,
-                                 static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
-                                 {sum, m_builder.ConstantU64(instruction.bufferOffset)},
-                                 {},
-                                 IL::NoPayload,
-                                 instruction.pc,
-                                 static_cast<std::uint16_t>(instruction.op),
-                                 false);
-        }
+            byteOffset = BufferAddressAdd(instruction, byteOffset, instruction.bufferOffset);
+        // The machine address the atomics use. Under the test-buffer ABI the
+        // descriptor is the buffer itself, so a load or store addresses it from
+        // zero and never forms a machine address at all.
+        const IL::ValueId sum =
+            ssboAbi ? byteOffset
+                    : m_builder.Emit(m_module.types.U64(),
+                                     IL::Op::Binary,
+                                     static_cast<std::uint16_t>(IL::BinaryOp::IAdd),
+                                     {base, byteOffset},
+                                     {},
+                                     IL::NoPayload,
+                                     instruction.pc,
+                                     static_cast<std::uint16_t>(instruction.op),
+                                     false);
+        const IL::ValueId access = ssboAbi ? byteOffset : sum;
 
         if (const std::uint32_t components = TypedBufferComponents(instruction.op); components != 0)
-            return LiftTypedBuffer(instruction, components, sum);
+            return LiftTypedBuffer(instruction, components, access);
 
         if (const auto atomic = BufferAtomicShapeOf(instruction.op); atomic)
+        {
+            // An atomic is the one access the test-buffer ABI cannot express: the
+            // SSBO has the operation, but the IL atomic carries a byte address
+            // and this path has no intrinsic that atomically updates the buffer
+            // at an index. Rather than emulate it with a load-modify-store, which
+            // would race across lanes, require the device ABI.
+            if (m_options.bufferAbi == LiftOptions::BufferAbi::Ssbo)
+            {
+                return std::unexpected(LiftError("SR-GFX-LIFT-098",
+                                                 "a buffer atomic needs the device buffer ABI",
+                                                 instruction.pc));
+            }
             return EmitBufferAtomic(instruction, *atomic, sum);
+        }
 
         if (shape.store && shape.dwords != 0)
         {
@@ -4897,11 +4879,8 @@ private:
                     value = *component;
                 }
                 const IL::ValueId address =
-                    dword == 0 ? sum
-                               : Bin(instruction, IL::BinaryOp::IAdd, sum, m_builder.ConstantU64(4 * dword),
-                                     m_module.types.U64());
-                m_builder.IntrinsicVoid(IL::IntrinsicId::DeviceStore, {address, value}, IL::NoPayload,
-                                        instruction.pc);
+                    dword == 0 ? access : BufferAddressAdd(instruction, access, 4u * dword);
+                BufferStoreAt(instruction, address, value);
             }
             ApplyGuard(instruction.pc, guard);
             return {};
@@ -4910,18 +4889,9 @@ private:
         if (shape.elementBytes != 0 && shape.store)
         {
             // A narrow store merges the element into the dword that holds it.
-            const IL::ValueId aligned = Bin(instruction,
-                                            IL::BinaryOp::And,
-                                            sum,
-                                            m_builder.ConstantU64(~static_cast<std::uint64_t>(3u)),
-                                            m_module.types.U64());
-            const IL::ValueId offset = Bin(instruction,
-                                           IL::BinaryOp::And,
-                                           sum,
-                                           m_builder.ConstantU64(3u),
-                                           m_module.types.U64());
+            const IL::ValueId aligned = BufferAddressAnd(instruction, access, ~3u);
             const IL::ValueId offset32 =
-                m_builder.ConvertValue(m_module.types.U32(), IL::ConvertOp::Trunc, offset, false);
+                BufferAddressLow32(instruction, BufferAddressAnd(instruction, access, 3u));
             const IL::ValueId shift =
                 Bin(instruction, IL::BinaryOp::Shl, offset32, m_builder.ConstantU32(3));
             const IL::ValueId elementMask =
@@ -4935,19 +4905,11 @@ private:
             const IL::ValueId keepMask = Bin(instruction, IL::BinaryOp::Shl, elementMask, shift);
             const IL::ValueId inverted =
                 Bin(instruction, IL::BinaryOp::Xor, keepMask, m_builder.ConstantU32(0xFFFFFFFFu));
-            const IL::ValueId old = m_builder.IntrinsicValue(m_module.types.U32(),
-                                                             IL::IntrinsicId::DeviceLoad,
-                                                             {aligned},
-                                                             IL::NoPayload,
-                                                             instruction.pc,
-                                                             false);
+            const IL::ValueId old = BufferLoadAt(instruction, aligned);
             const IL::ValueId kept = Bin(instruction, IL::BinaryOp::And, old, inverted);
             const IL::ValueId merged = Bin(instruction, IL::BinaryOp::Or, kept, shifted);
 
-            const IL::ValueId guard = CurrentGuard(instruction.pc);
-            m_builder.IntrinsicVoid(IL::IntrinsicId::DeviceStore, {aligned, merged}, IL::NoPayload,
-                                    instruction.pc);
-            ApplyGuard(instruction.pc, guard);
+            BufferStoreAt(instruction, aligned, merged);
             return {};
         }
 
@@ -4956,24 +4918,10 @@ private:
             // A narrow element lives inside one dword: load the aligned dword,
             // shift the element into place and extend it.
             const std::uint32_t alignMask = shape.elementBytes == 1 ? 3u : 3u;
-            const IL::ValueId aligned = Bin(instruction,
-                                            IL::BinaryOp::And,
-                                            sum,
-                                            m_builder.ConstantU64(~static_cast<std::uint64_t>(alignMask)),
-                                            m_module.types.U64());
-            const IL::ValueId dword = m_builder.IntrinsicValue(m_module.types.U32(),
-                                                               IL::IntrinsicId::DeviceLoad,
-                                                               {aligned},
-                                                               IL::NoPayload,
-                                                               instruction.pc,
-                                                               false);
-            const IL::ValueId offset = Bin(instruction,
-                                           IL::BinaryOp::And,
-                                           sum,
-                                           m_builder.ConstantU64(alignMask),
-                                           m_module.types.U64());
+            const IL::ValueId aligned = BufferAddressAnd(instruction, access, ~alignMask);
+            const IL::ValueId dword = BufferLoadAt(instruction, aligned);
             const IL::ValueId offset32 =
-                m_builder.ConvertValue(m_module.types.U32(), IL::ConvertOp::Trunc, offset, false);
+                BufferAddressLow32(instruction, BufferAddressAnd(instruction, access, alignMask));
             const IL::ValueId shift =
                 Bin(instruction, IL::BinaryOp::Shl, offset32, m_builder.ConstantU32(3));
             IL::ValueId value = Bin(instruction, IL::BinaryOp::LShr, dword, shift);
@@ -5002,15 +4950,8 @@ private:
         for (std::uint32_t dword = 0; dword < shape.dwords; ++dword)
         {
             const IL::ValueId address =
-                dword == 0 ? sum
-                           : Bin(instruction, IL::BinaryOp::IAdd, sum, m_builder.ConstantU64(4 * dword),
-                                 m_module.types.U64());
-            const IL::ValueId result = m_builder.IntrinsicValue(m_module.types.U32(),
-                                                                IL::IntrinsicId::DeviceLoad,
-                                                                {address},
-                                                                IL::NoPayload,
-                                                                instruction.pc,
-                                                                false);
+                dword == 0 ? access : BufferAddressAdd(instruction, access, 4u * dword);
+            const IL::ValueId result = BufferLoadAt(instruction, address);
             Operand destination = instruction.operands[0];
             destination.value += dword;
             if (const auto written = WriteDest(destination, result, instruction.pc); !written)
@@ -5235,6 +5176,82 @@ private:
         const IL::PayloadId payload = m_module.payloads.Add(IL::TestBufferDesc{0, 0});
         const IL::ValueId guard = CurrentGuard(instruction.pc);
         m_builder.IntrinsicVoid(IL::IntrinsicId::TestBufferStore, {index, value}, payload, instruction.pc);
+        ApplyGuard(instruction.pc, guard);
+    }
+
+    // A buffer byte address as a dword index into the test buffer.
+    [[nodiscard]] IL::ValueId BufferIndexAt(const DecodedInstruction& instruction, IL::ValueId byteAddress)
+    {
+        if (m_options.bufferAbi == LiftOptions::BufferAbi::Ssbo)
+        {
+            // The test-buffer ABI keeps the address in 32 bits: the buffer is
+            // small, and a software Vulkan implementation does not implement the
+            // 64-bit conversions a machine address would need.
+            return Bin(instruction, IL::BinaryOp::LShr, byteAddress, m_builder.ConstantU32(2));
+        }
+        const IL::ValueId low = m_builder.ConvertValue(m_module.types.U32(), IL::ConvertOp::Trunc,
+                                                       byteAddress, false);
+        return Bin(instruction, IL::BinaryOp::LShr, low, m_builder.ConstantU32(2));
+    }
+
+    // The type a buffer byte address has under the selected ABI.
+    [[nodiscard]] IL::TypeId BufferAddressType() const
+    {
+        return m_options.bufferAbi == LiftOptions::BufferAbi::Ssbo ? m_module.types.U32()
+                                                                   : m_module.types.U64();
+    }
+
+    [[nodiscard]] IL::ValueId BufferAddressConstant(const DecodedInstruction&, std::uint32_t value)
+    {
+        return m_options.bufferAbi == LiftOptions::BufferAbi::Ssbo ? m_builder.ConstantU32(value)
+                                                                   : m_builder.ConstantU64(value);
+    }
+
+    [[nodiscard]] IL::ValueId BufferAddressAdd(const DecodedInstruction& instruction, IL::ValueId base,
+                                               std::uint32_t bytes)
+    {
+        return Bin(instruction, IL::BinaryOp::IAdd, base, BufferAddressConstant(instruction, bytes),
+                   BufferAddressType());
+    }
+
+    [[nodiscard]] IL::ValueId BufferAddressAnd(const DecodedInstruction& instruction, IL::ValueId base,
+                                               std::uint32_t mask)
+    {
+        return Bin(instruction, IL::BinaryOp::And, base, BufferAddressConstant(instruction, mask),
+                   BufferAddressType());
+    }
+
+    // The low 32 bits of a buffer address, which hold the byte inside the dword.
+    [[nodiscard]] IL::ValueId BufferAddressLow32(const DecodedInstruction& instruction, IL::ValueId address)
+    {
+        if (m_options.bufferAbi == LiftOptions::BufferAbi::Ssbo)
+            return address;
+        return m_builder.ConvertValue(m_module.types.U32(), IL::ConvertOp::Trunc, address, false);
+    }
+
+    // A buffer load or store. Under the test ABI the descriptor *is* the test
+    // buffer, so the byte address is an offset into it and the access is an SSBO
+    // access; a machine address would need a physical pointer, which a software
+    // Vulkan device does not implement. Without the test ABI the address is a
+    // machine address and the access goes through the device pointer path.
+    [[nodiscard]] IL::ValueId BufferLoadAt(const DecodedInstruction& instruction, IL::ValueId byteAddress)
+    {
+        if (m_options.bufferAbi == LiftOptions::BufferAbi::Ssbo)
+            return BufferDword(instruction, BufferIndexAt(instruction, byteAddress));
+        return m_builder.IntrinsicValue(m_module.types.U32(), IL::IntrinsicId::DeviceLoad,
+                                        {byteAddress}, IL::NoPayload, instruction.pc, false);
+    }
+
+    void BufferStoreAt(const DecodedInstruction& instruction, IL::ValueId byteAddress, IL::ValueId value)
+    {
+        if (m_options.bufferAbi == LiftOptions::BufferAbi::Ssbo)
+        {
+            BufferPutDword(instruction, BufferIndexAt(instruction, byteAddress), value);
+            return;
+        }
+        const IL::ValueId guard = CurrentGuard(instruction.pc);
+        m_builder.IntrinsicVoid(IL::IntrinsicId::DeviceStore, {byteAddress, value}, IL::NoPayload,
+                                instruction.pc);
         ApplyGuard(instruction.pc, guard);
     }
 

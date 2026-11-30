@@ -1265,12 +1265,40 @@ TEST_CASE("a typed MUBUF load converts through the stated format", "[gfx][buffer
     INFO(executionError);
     REQUIRE(execution.has_value());
 
-    // 128/255, 1.0, 0.0 and 64/255 as floats.
+    // 128/255, 1.0, 0.0 and 64/255 as floats, written to dwords 4..7 so the
+    // word they were read from stays intact.
     const std::array<std::uint32_t, 4> expected = {0x3F008081u, 0x3F800000u, 0x00000000u, 0x3E808081u};
     for (std::size_t i = 0; i < expected.size(); ++i)
     {
-        INFO("dword " << i);
-        REQUIRE(execution->buffer.at(static_cast<std::uint32_t>(i)) == expected[i]);
+        INFO("dword " << 4 + i);
+        REQUIRE(execution->buffer.at(static_cast<std::uint32_t>(4 + i)) == expected[i]);
+    }
+
+    // The test-buffer ABI addresses the harness buffer itself, so the same
+    // program must read its seed there and write the four components over it.
+    SR::Frontend::Gfx::LiftOptions ssbo = options;
+    ssbo.bufferAbi = SR::Frontend::Gfx::LiftOptions::BufferAbi::Ssbo;
+    const auto ssboModule =
+        SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", ssbo);
+    std::string ssboError;
+    if (!ssboModule)
+        ssboError = SR::ToString(ssboModule.error());
+    INFO(ssboError);
+    REQUIRE(ssboModule.has_value());
+
+    SR::IL::ExecutionOptions ssboOptions;
+    ssboOptions.testBuffer[0] = 0x4000FF80u;
+    const auto ssboExecution = SR::IL::Interpret(*ssboModule, ssboOptions);
+    std::string ssboExecutionError;
+    if (!ssboExecution)
+        ssboExecutionError = SR::ToString(ssboExecution.error());
+    INFO(ssboExecutionError);
+    REQUIRE(ssboExecution.has_value());
+    REQUIRE(ssboExecution->buffer.at(0) == 0x4000FF80u);
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        INFO("ssbo dword " << 4 + i);
+        REQUIRE(ssboExecution->buffer.at(static_cast<std::uint32_t>(4 + i)) == expected[i]);
     }
 
     const auto emission = SR::Backend::Reemit(*module);
