@@ -103,6 +103,7 @@ foreach ($case in $cases) {
         "imagegather4co" = @("--test-abi", "--user-data-push", "12")
         "imagegather4cl" = @("--test-abi", "--user-data-push", "12")
         "imageloadby" = @("--test-abi", "--user-data-push", "4")
+        "imagestoreby" = @("--test-abi", "--user-data-push", "4")
         "imagesampleb" = @("--test-abi", "--user-data-push", "12")
         "imagesamplec" = @("--test-abi", "--user-data-push", "12")
         "imagesampleclod" = @("--test-abi", "--user-data-push", "12")

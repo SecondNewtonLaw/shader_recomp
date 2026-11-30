@@ -76,6 +76,7 @@ $options = @{
     "imagegather4co" = @("--user-data-push", "12")
     "imagegather4cl" = @("--user-data-push", "12")
     "imageloadby" = @("--user-data-push", "4")
+    "imagestoreby" = @("--user-data-push", "4")
 }
 
 $ran = 0

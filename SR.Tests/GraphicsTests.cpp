@@ -3732,6 +3732,80 @@ TEST_CASE("image_sample_o applies the constant user offset", "[gfx][image][sampl
 #endif
 }
 
+TEST_CASE("image_store_by2 and by4 write horizontal elements", "[gfx][image][store]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagestoreby.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the horizontal-store fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(4, 0u);
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // Four stores from the by4 form, two from the by2 one, and the same six
+    // reads back.
+    std::size_t stores = 0;
+    std::size_t loads = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic)
+                    continue;
+                if (instruction.subop == static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageStore))
+                    ++stores;
+                if (instruction.subop == static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageLoad))
+                    ++loads;
+            }
+        }
+    }
+    REQUIRE(stores == 6u);
+    REQUIRE(loads == 6u);
+
+    const auto execution = SR::IL::Interpret(*module);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+
+    // The by4 store wrote 11, 22, 33, 44 along row zero and the by2 store wrote
+    // 55, 66 along row one; the loads read them back unchanged.
+    const std::array<std::uint32_t, 6> expected = {11u, 22u, 33u, 44u, 55u, 66u};
+    for (std::size_t i = 0; i < expected.size(); ++i)
+    {
+        INFO("dword " << i);
+        REQUIRE(execution->buffer.at(static_cast<std::uint32_t>(i)) == expected[i]);
+    }
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("image_load_by2 and by4 read horizontal elements", "[gfx][image][load]")
 {
 #if !defined(SR_CORPUS_ROOT)

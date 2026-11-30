@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; `tests/software.ps1` executes 77 of them on SwiftShader with no failure (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1`: 121 of 124 fixtures translated and driver-accepted, three refused by design; `tests/software.ps1` executes 78 of them on SwiftShader with no failure (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 940 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 940 of 1038 (of 1153), gfx1200 1559 of 1729 decoded (the
+   count beside it: gfx10 lifts 942 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 942 of 1038 (of 1153), gfx1200 1561 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). Two instructions have no SPIR-V equivalent and are
@@ -337,6 +337,15 @@ Each phase ends with something executable, not with a table entry.
    two from (1,0) out of the harness storage image, whose red channel holds 1, 2,
    3 and 4 along row zero: SwiftShader printed 1.0, 2.0, 3.0, 4.0 and then 2.0
    3.0, and the interpreter test requires the same six words.
+   `image_store_by2` and `image_store_by4` are the write side of the same pair:
+   two or four horizontal elements from consecutive registers, one component
+   each. The other three channels are written as zero, which is what a
+   one-component surface means; on a four-channel surface the store would clear
+   them, and a fixture that relies on the full texel should use the plain store.
+   Their fixtures are hand-encoded by the same opcode-field patch, and both are
+   read back with the matching load form: `gfx1030/imagestoreby` writes 11, 22,
+   33 and 44 along row zero and 55, 66 along row one, and SwiftShader printed
+   exactly those six values.
    The `pck` family stays refused, and not for want of effort: its register
    packing (how many 8- or 16-bit components share a dword) is not in the ISA
    XML, and a software device can only execute the layout this backend emits, so
