@@ -1218,6 +1218,60 @@ TEST_CASE("swizzle permutes lanes with its immediate", "[gfx][wave]")
 #endif
 }
 
+TEST_CASE("a d16 typed access packs two halves per register", "[gfx][buffers]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("typedbufd16.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the d16 fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(5, 0u);
+    options.userDataFromPush = true;
+    options.bufferFormat = 29; // 16_16_FLOAT
+    options.bufferAbi = SR::Frontend::Gfx::LiftOptions::BufferAbi::Ssbo;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // The surface word 0x43004000 holds 2.0 in its low half and 3.5 in the high
+    // one, so the d16 load must deliver that word unchanged, the d16 store must
+    // write it back, and the second load must read it again.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.testBuffer[0] = 0x43004000u;
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    REQUIRE(execution->buffer.at(0) == 0x43004000u);
+    REQUIRE(execution->buffer.at(2) == 0x43004000u);
+    REQUIRE(execution->buffer.at(1) == 0x43004000u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a typed MUBUF load converts through the stated format", "[gfx][buffers]")
 {
 #if !defined(SR_CORPUS_ROOT)

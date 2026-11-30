@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 930 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 930 of 1038 (of 1153), gfx1200 1541 of 1729 decoded (the
+   count beside it: gfx10 lifts 938 of its 1038 decoded opcodes (of 1149 in the
+   XML), gfx1030 938 of 1038 (of 1153), gfx1200 1557 of 1729 decoded (the
    decoded count exceeds the XML total because table entries include aliases
    the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). Two instructions have no SPIR-V equivalent and are
@@ -294,12 +294,24 @@ Each phase ends with something executable, not with a table entry.
    depends on the wave's timing rather than on the load. The fixture now keeps
    its source word intact and writes to dwords 4..7. A fixture that asserts a
    value must not race with itself.
-   The 16-bit float forms (`tbufferfmt`, `tbufferstore`, and every d16 variant)
-   stay unverified: SwiftShader implements neither `OpUConvert` to 16 bits nor
-   `OpFConvert` on halves, so it aborts those modules rather than executing
-   them, and the hardware device is not used. The conversion itself is covered
-   by the interpreter, which requires 0x3C00 to be 1.0 through the 16_FLOAT
-   path.
+   The eight d16 typed-buffer forms (`buffer_load_format_d16_x/xy/xyz/xyzw` and
+   their stores) lift: the surface word is converted through the format as any
+   typed access is, but the register layout packs two halves per register, so a
+   load narrows each component to a half and merges it into its lane, and a store
+   takes the half apart and widens it before the converter sees it.
+   `gfx1030/typedbufd16` loads and stores the word 0x43004000 of a 16_16_FLOAT
+   surface - 2.0 in the low half, 3.5 in the high - and requires the same word
+   back from the load, from the surface after the store, and from the reload.
+   That is an interpreter check only: SwiftShader implements neither `OpUConvert`
+   to 16 bits nor `OpFConvert` on halves and aborts the module ("Unknown
+   non-terminal instruction UConvert"), so `tests/software.ps1` counts the
+   fixture as unsupported by that device rather than as a failure. The 16_FLOAT
+   conversion itself is the one `tbufferfmt` already covers.
+   The `pck` family stays refused, and not for want of effort: its register
+   packing (how many 8- or 16-bit components share a dword) is not in the ISA
+   XML, and a software device can only execute the layout this backend emits, so
+   it cannot establish what the hardware does. Measuring it needs the vendor
+   device, which this work does not use.
    The sixteen `image_sample*_o` forms lift: the first address dword holds the
    texel offset (x in bits 0..7, y in 8..15, each signed) and the coordinates
    start one dword later. SPIR-V states a texel offset as *constant* data - the

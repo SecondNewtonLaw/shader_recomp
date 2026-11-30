@@ -3789,8 +3789,34 @@ private:
                                                 const BufferFormatInfo& format,
                                                 IL::ValueId address,
                                                 const Operand& data,
-                                                std::uint32_t components)
+                                                std::uint32_t components,
+                                                bool packedHalves = false)
     {
+        // A d16 source carries two halves per register: take the half and widen
+        // it to the float the converter expects. An ordinary source names one
+        // register per component.
+        const auto componentBits = [&](std::uint32_t component) -> Result<IL::ValueId> {
+            Operand slot = data;
+            if (!packedHalves)
+            {
+                slot.value += component;
+                return ReadBits(slot, instruction.pc);
+            }
+            slot.value += component / 2u;
+            const auto bits = ReadBits(slot, instruction.pc);
+            if (!bits)
+                return std::unexpected(bits.error());
+            IL::ValueId half = *bits;
+            if (component % 2u != 0)
+                half = Bin(instruction, IL::BinaryOp::LShr, half, m_builder.ConstantU32(16));
+            const IL::ValueId narrow =
+                m_builder.ConvertValue(m_module.types.Int(16, false), IL::ConvertOp::Trunc, half, false);
+            const IL::ValueId single = Bitcast(m_module.types.Float(IL::FloatFormat::F16), narrow);
+            const IL::ValueId wide =
+                m_builder.ConvertValue(m_module.types.F32(), IL::ConvertOp::FPExt, single, false);
+            return Bitcast(m_module.types.U32(), wide);
+        };
+
         if (format.elementBytes == 0u || format.elementBytes % 4u != 0u)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-097",
@@ -3821,9 +3847,7 @@ private:
                     LiftError("SR-GFX-LIFT-097", "typed buffer field crosses a dword boundary", instruction.pc));
             }
 
-            Operand slot = data;
-            slot.value += component;
-            const auto bits = ReadBits(slot, instruction.pc);
+            const auto bits = componentBits(component);
             if (!bits)
                 return std::unexpected(bits.error());
             const auto narrowed = NarrowBufferComponent(instruction, format, *bits, width);
@@ -4607,9 +4631,41 @@ private:
             return 3;
         case Op::BufferLoadFormatXyzw:
         case Op::BufferStoreFormatXyzw:
+        case Op::BufferLoadD16FormatXyzw:
+        case Op::BufferStoreD16FormatXyzw:
             return 4;
+        case Op::BufferLoadD16FormatX:
+        case Op::BufferStoreD16FormatX:
+            return 1;
+        case Op::BufferLoadD16FormatXy:
+        case Op::BufferStoreD16FormatXy:
+            return 2;
+        case Op::BufferLoadD16FormatXyz:
+        case Op::BufferStoreD16FormatXyz:
+            return 3;
         default:
             return 0;
+        }
+    }
+
+    // A d16 form converts to packed 16-bit components: two halves share the
+    // register the pair starts at, so the register layout differs from the plain
+    // form even when the surface format is the same.
+    [[nodiscard]] static bool IsTypedD16(Op op)
+    {
+        switch (op)
+        {
+        case Op::BufferLoadD16FormatX:
+        case Op::BufferLoadD16FormatXy:
+        case Op::BufferLoadD16FormatXyz:
+        case Op::BufferLoadD16FormatXyzw:
+        case Op::BufferStoreD16FormatX:
+        case Op::BufferStoreD16FormatXy:
+        case Op::BufferStoreD16FormatXyz:
+        case Op::BufferStoreD16FormatXyzw:
+            return true;
+        default:
+            return false;
         }
     }
 
@@ -4618,7 +4674,8 @@ private:
     // guessed. The conversion is the same table the MTBUF forms use.
     [[nodiscard]] Result<void> LiftTypedBuffer(const DecodedInstruction& instruction,
                                                std::uint32_t components,
-                                               IL::ValueId address)
+                                               IL::ValueId address,
+                                               bool packedHalves = false)
     {
         if (m_options.bufferFormat == 0)
             return std::unexpected(LiftError(
@@ -4644,9 +4701,14 @@ private:
         const bool store = instruction.op == Op::BufferStoreFormatX ||
                            instruction.op == Op::BufferStoreFormatXy ||
                            instruction.op == Op::BufferStoreFormatXyz ||
-                           instruction.op == Op::BufferStoreFormatXyzw;
+                           instruction.op == Op::BufferStoreFormatXyzw ||
+                           instruction.op == Op::BufferStoreD16FormatX ||
+                           instruction.op == Op::BufferStoreD16FormatXy ||
+                           instruction.op == Op::BufferStoreD16FormatXyz ||
+                           instruction.op == Op::BufferStoreD16FormatXyzw;
         if (store)
-            return StoreTypedBuffer(instruction, *format, address, instruction.operands[0], components);
+            return StoreTypedBuffer(instruction, *format, address, instruction.operands[0], components,
+                                    packedHalves);
 
         const Operand& data0 = instruction.operands[0];
         // One load per dword: several components share it, and a module that
@@ -4681,7 +4743,35 @@ private:
             const auto converted = ConvertBufferComponent(instruction, *format, bits, width);
             if (!converted)
                 return std::unexpected(converted.error());
-            if (const auto written = WriteDest(slot, *converted, instruction.pc); !written)
+            if (!packedHalves)
+            {
+                if (const auto written = WriteDest(slot, *converted, instruction.pc); !written)
+                    return written;
+                continue;
+            }
+            // A d16 destination holds two halves per register: narrow the value,
+            // then merge it into its lane and keep the other one.
+            const IL::ValueId half = m_builder.ConvertValue(
+                m_module.types.Float(IL::FloatFormat::F16), IL::ConvertOp::FPTrunc,
+                Bitcast(m_module.types.F32(), *converted), false);
+            const IL::ValueId halfBits = Bitcast(m_module.types.Int(16, false), half);
+            const IL::ValueId wide =
+                m_builder.ConvertValue(m_module.types.U32(), IL::ConvertOp::ZExt, halfBits, false);
+            Operand registerSlot = data0;
+            registerSlot.value += component / 2u;
+            const auto current = ReadBits(registerSlot, instruction.pc);
+            if (!current)
+                return std::unexpected(current.error());
+            const IL::ValueId placed =
+                component % 2u == 0
+                    ? wide
+                    : Bin(instruction, IL::BinaryOp::Shl, wide, m_builder.ConstantU32(16));
+            const IL::ValueId keep = component % 2u == 0 ? m_builder.ConstantU32(0xFFFF0000u)
+                                                         : m_builder.ConstantU32(0xFFFFu);
+            const IL::ValueId merged =
+                Bin(instruction, IL::BinaryOp::Or,
+                    Bin(instruction, IL::BinaryOp::And, *current, keep), placed);
+            if (const auto written = WriteDest(registerSlot, merged, instruction.pc); !written)
                 return written;
         }
         return {};
@@ -4917,6 +5007,14 @@ private:
         case Op::BufferStoreFormatXy:
         case Op::BufferStoreFormatXyz:
         case Op::BufferStoreFormatXyzw:
+        case Op::BufferLoadD16FormatX:
+        case Op::BufferLoadD16FormatXy:
+        case Op::BufferLoadD16FormatXyz:
+        case Op::BufferLoadD16FormatXyzw:
+        case Op::BufferStoreD16FormatX:
+        case Op::BufferStoreD16FormatXy:
+        case Op::BufferStoreD16FormatXyz:
+        case Op::BufferStoreD16FormatXyzw:
             // A typed access has no fixed width: its layout comes from the
             // descriptor and is resolved once the address is available.
             break;
@@ -5032,7 +5130,7 @@ private:
         const IL::ValueId access = ssboAbi ? byteOffset : sum;
 
         if (const std::uint32_t components = TypedBufferComponents(instruction.op); components != 0)
-            return LiftTypedBuffer(instruction, components, access);
+            return LiftTypedBuffer(instruction, components, access, IsTypedD16(instruction.op));
 
         if (const auto atomic = BufferAtomicShapeOf(instruction.op); atomic)
         {

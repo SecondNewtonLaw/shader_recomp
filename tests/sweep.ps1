@@ -73,6 +73,8 @@ foreach ($case in $cases) {
         "tbufferstore" = @("--test-abi", "--user-data-push", "4", "--buffer-abi", "ssbo")
         "typedmubuf" = @("--test-abi", "--user-data-push", "5", "--buffer-format", "56",
             "--buffer-abi", "ssbo")
+        "typedbufd16" = @("--test-abi", "--user-data-push", "5", "--buffer-format", "29",
+            "--buffer-abi", "ssbo")
         # The descriptor is supplied but its layout is not, so the refusal is the
         # one that asks for --buffer-format.
         "mubufatomic" = @("--test-abi", "--user-data-push", "5")

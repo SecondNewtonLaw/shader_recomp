@@ -70,6 +70,7 @@ $options = @{
     "tbufferxyzw" = @("--user-data-push", "4", "--buffer-abi", "ssbo")
     "tbuffer" = @("--user-data-push", "4", "--buffer-abi", "ssbo")
     "typedmubuf" = @("--user-data-push", "5", "--buffer-format", "56", "--buffer-abi", "ssbo")
+    "typedbufd16" = @("--user-data-push", "5", "--buffer-format", "29", "--buffer-abi", "ssbo")
     "imagesampleo" = @("--user-data-push", "12")
     "imagegather4o" = @("--user-data-push", "12")
     "imagegather4co" = @("--user-data-push", "12")
