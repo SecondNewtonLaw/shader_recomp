@@ -47,6 +47,52 @@ def refuses_whole_body(body):
     return text.startswith("return std::unexpected(") or text.startswith("return LiftError(")
 
 
+def case_body_end(source, start):
+    """The end of the statement a `case` label introduces.
+
+    A refusal span must stop where the case body stops. Taking the next label
+    in the file instead is wrong: the switch that dispatches opcodes sits after
+    the lift helpers, so a `default: return std::unexpected(...)` in a helper
+    would swallow - and exclude - every function written until the next label,
+    thousands of lines later. That undercounted the lifted set by counting the
+    MTBUF formats the dispatcher refused as unlifted when the lifter handles
+    them.
+
+    The body ends at the first top-level statement terminator: a `;` outside
+    braces, or the `}` that closes the enclosing switch.
+    """
+    depth = 0
+    index = start
+    length = len(source)
+    while index < length:
+        char = source[index]
+        if char == "/" and source.startswith("//", index):
+            newline = source.find("\n", index)
+            index = length if newline < 0 else newline
+            continue
+        if char == "/" and source.startswith("/*", index):
+            close = source.find("*/", index)
+            index = length if close < 0 else close + 2
+            continue
+        if char in "\"'":
+            quote = char
+            index += 1
+            while index < length and source[index] != quote:
+                index += 2 if source[index] == "\\" else 1
+            index += 1
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth < 0:
+                return index
+        elif char == ";" and depth == 0:
+            return index + 1
+        index += 1
+    return length
+
+
 def lifted_ops():
     """Opcodes the lifter actually dispatches.
 
@@ -76,11 +122,11 @@ def lifted_ops():
             groups.append([match])
 
     refusals = []
-    for index, group in enumerate(groups):
-        stop = groups[index + 1][0].start() if index + 1 < len(groups) else len(source)
-        body = source[group[-1].end():stop]
+    for group in groups:
+        body_end = case_body_end(source, group[-1].end())
+        body = source[group[-1].end():body_end]
         if refuses_whole_body(body):
-            refusals.append((group[0].start(), stop))
+            refusals.append((group[0].start(), body_end))
 
     lifted = set()
     for match in re.finditer(r"Op::(\w+)", source):
