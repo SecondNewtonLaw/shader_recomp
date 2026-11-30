@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the coarse-derivative samples as gradient samples, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`/`_c_cd`, the `_g16` packed gradient pair and the float min/max atomics, proved against a two-level image, a two-level depth surface and an R32_SFLOAT storage surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 137 of 139 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 70 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | the software device only. `tests/sweep.ps1` translates the corpus and sets the SwiftShader manifest; `tests/software.ps1` executes 72 of the modules there with 0 failures and skips 37 whose constructs that device does not implement (the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction); `tests/validated.ps1` runs a fixture with core, synchronization and best-practice validation and fails on any `Validation Error`; `tests/images.ps1` checks the level, bias, comparison, gradient and coarse-derivative samples against a two-level image and a two-level depth surface; `tests/atomics.ps1` covers the buffer atomics on the buffer the dispatch addresses. The tools refuse to create a device on a vendor GPU: a hung AMD driver took the desktop down while these probes ran, so `SR.ISAProbe` and the driver-ISA round trip no longer run at all | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,10 +235,10 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 975 of its 1038 decoded opcodes (of 1149 in the
-   XML), gfx1030 975 of 1038 (of 1153), gfx1200 1596 of 1729 decoded (the
-   decoded count exceeds the XML total because table entries include aliases
-   the VOPC compare forms, and the gfx10 renumberings of the VOP1 conversions and
+   count beside it: gfx10 lifts 967 of its 1022 decoded opcodes (of 1149 in the
+   XML), gfx1030 967 of 1022 (of 1153), gfx1200 1588 of 1713 decoded (the
+   table carries aliases of instructions the XML counts once, which is why the
+   the VOPC compare forms and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). The counting itself had to be fixed before those
    numbers meant anything: a case body that only refuses used to be taken to run
    until the *next case label anywhere in the file*, and the opcode switch sits
@@ -543,6 +543,40 @@ Each phase ends with something executable, not with a table entry.
    the coverage report keeps counting them as unlifted instead of crediting a
    refusal as a lift.
 
+   None of that is measured on a vendor GPU any more. A hung AMD driver took the
+   desktop down with it while these probes ran, so `SR.VkRun`, `SR.VkDraw` and
+   `SR.ISAProbe` now refuse to create a device unless `VK_ICD_FILENAMES` names a
+   software implementation, and the refusal happens before any Vulkan call: the
+   vendor driver is not even loaded. `SR.ISAProbe` and the ISA round trip are
+   consequently dead tools, and the driver's disassembly is no longer evidence
+   this project produces.
+   Turning the Khronos validation layer on against the software device - which is
+   what `tests/validated.ps1` does now - then found that the harness itself had
+   been breaking the rules, in two places badly enough to explain a driver fault:
+   the shader buffer was created with `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`
+   while its memory was not allocated with `VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT`
+   (so every physical pointer the shader formed was undefined, and the buffer
+   atomics and test-ABI stores all wrote through it), and a linear-tiled
+   `R32G32B32A32_SFLOAT` surface was bound as a storage image although that format
+   has no storage-image feature and allows a single mip level. Both are fixed: the
+   allocation carries the flag, the sampled surface is optimal-tiled and seeded by
+   a buffer-to-image copy, and the storage binding gets its own optimal-tiled
+   image. The depth surface declares depth-attachment usage, both mips are
+   transitioned before a descriptor reads them, and the objects are destroyed.
+   The gate reports whatever the layer says and fails on a single error; today it
+   reports none for `gfx1030/imagecd`, with the words 101.0, 1.0, 101.0.
+   The same pass removed a decoding fiction: sixteen MIMG table entries claimed
+   opcodes 162..239 for the packed-half sample family, but the packed-half
+   gradient is a modifier bit rather than an opcode - llvm assembles
+   `image_sample_d_g16` to the same opcode as `image_sample_d` - so those entries
+   could never match and instead claimed opcode numbers that belong to other MIMG
+   instructions. They are gone. Which bit carries the modifier was not
+   established: dword1 bit 10 differs between the two `_d` spellings, but it is
+   also set on every gather and atomic in the corpus, so keying on it refused
+   eight valid fixtures and was backed out. A packed-half sample therefore still
+   decodes as its f32 spelling, and the fixture that used one no longer does; the
+   lift refuses a packed-half op with `SR-GFX-LIFT-106` if a decoder ever
+   produces one.
    The numbers say the lifter covers 94% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
    when its body does more than report the instruction unlifted: the test is
