@@ -307,6 +307,149 @@ int main(int argc, char** argv)
     VkImageView view = VK_NULL_HANDLE;
     vkCreateImageView(device.logical, &viewInfo, nullptr, &view);
 
+    // A sampled surface for a fragment stage: level 0 holds 1..16 by texel and
+    // level 1 holds 101..104, so a sample that reaches level 1 cannot be
+    // mistaken for one that stays at level 0. The sampler clamps the level to
+    // [0, 2] and filters nearest, so a bias of 1 lands exactly on level 1.
+    const std::uint32_t sampledExtent = 4;
+    VkImageCreateInfo sampledInfo{};
+    sampledInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    sampledInfo.imageType = VK_IMAGE_TYPE_2D;
+    sampledInfo.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    sampledInfo.extent = {sampledExtent, sampledExtent, 1};
+    sampledInfo.mipLevels = 2;
+    sampledInfo.arrayLayers = 1;
+    sampledInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    sampledInfo.tiling = VK_IMAGE_TILING_LINEAR;
+    sampledInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+    sampledInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    VkImage sampledImage = VK_NULL_HANDLE;
+    if (vkCreateImage(device.logical, &sampledInfo, nullptr, &sampledImage) != VK_SUCCESS)
+    {
+        std::cerr << "cannot create the sampled image\n";
+        return 1;
+    }
+
+    VkMemoryRequirements sampledRequirements{};
+    vkGetImageMemoryRequirements(device.logical, sampledImage, &sampledRequirements);
+    VkDeviceMemory sampledMemory = Allocate(device.logical,
+                                             memoryProperties,
+                                             sampledRequirements,
+                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    vkBindImageMemory(device.logical, sampledImage, sampledMemory, 0);
+
+    {
+        void* mapped = nullptr;
+        vkMapMemory(device.logical, sampledMemory, 0, VK_WHOLE_SIZE, 0, &mapped);
+        auto* base = static_cast<std::uint8_t*>(mapped);
+        const auto fill = [&](std::uint32_t level, std::uint32_t extent, float first) {
+            VkImageSubresource subresource{VK_IMAGE_ASPECT_COLOR_BIT, level, 0};
+            VkSubresourceLayout layout{};
+            vkGetImageSubresourceLayout(device.logical, sampledImage, &subresource, &layout);
+            for (std::uint32_t y = 0; y < extent; ++y)
+            {
+                for (std::uint32_t x = 0; x < extent; ++x)
+                {
+                    auto* texel = reinterpret_cast<float*>(base + layout.offset +
+                                                           static_cast<std::size_t>(y) * layout.rowPitch +
+                                                           static_cast<std::size_t>(x) * 16);
+                    texel[0] = first + static_cast<float>(x + y * extent);
+                    texel[1] = texel[0] + 1.0f;
+                    texel[2] = texel[0] + 2.0f;
+                    texel[3] = texel[0] + 3.0f;
+                }
+            }
+        };
+        fill(0, sampledExtent, 1.0f);
+        fill(1, sampledExtent / 2, 101.0f);
+        vkUnmapMemory(device.logical, sampledMemory);
+    }
+
+    VkImageViewCreateInfo sampledViewInfo{};
+    sampledViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    sampledViewInfo.image = sampledImage;
+    sampledViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    sampledViewInfo.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    sampledViewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 2, 0, 1};
+    VkImageView sampledView = VK_NULL_HANDLE;
+    vkCreateImageView(device.logical, &sampledViewInfo, nullptr, &sampledView);
+
+    VkSamplerCreateInfo samplerInfo{};
+    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    samplerInfo.magFilter = VK_FILTER_NEAREST;
+    samplerInfo.minFilter = VK_FILTER_NEAREST;
+    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerInfo.minLod = 0.0f;
+    samplerInfo.maxLod = 2.0f;
+    VkSampler sampler = VK_NULL_HANDLE;
+    vkCreateSampler(device.logical, &samplerInfo, nullptr, &sampler);
+
+    // Binding 8 carries the sampled image and 16 the sampler, the two numbers the
+    // image lift gives the T#/S# pair in the test ABI.
+    std::array<VkDescriptorSetLayoutBinding, 2> imageBindings{};
+    imageBindings[0].binding = 8;
+    imageBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    imageBindings[0].descriptorCount = 1;
+    imageBindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    imageBindings[1].binding = 16;
+    imageBindings[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    imageBindings[1].descriptorCount = 1;
+    imageBindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+    VkDescriptorSetLayoutCreateInfo imageSetInfo{};
+    imageSetInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    imageSetInfo.bindingCount = static_cast<std::uint32_t>(imageBindings.size());
+    imageSetInfo.pBindings = imageBindings.data();
+    VkDescriptorSetLayout imageSetLayout = VK_NULL_HANDLE;
+    vkCreateDescriptorSetLayout(device.logical, &imageSetInfo, nullptr, &imageSetLayout);
+
+    std::array<VkDescriptorPoolSize, 2> poolSizes{};
+    poolSizes[0] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1};
+    poolSizes[1] = {VK_DESCRIPTOR_TYPE_SAMPLER, 1};
+    VkDescriptorPoolCreateInfo descriptorPoolInfo{};
+    descriptorPoolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    descriptorPoolInfo.maxSets = 1;
+    descriptorPoolInfo.poolSizeCount = static_cast<std::uint32_t>(poolSizes.size());
+    descriptorPoolInfo.pPoolSizes = poolSizes.data();
+    VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+    vkCreateDescriptorPool(device.logical, &descriptorPoolInfo, nullptr, &descriptorPool);
+
+    VkDescriptorSetAllocateInfo setAllocate{};
+    setAllocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    setAllocate.descriptorPool = descriptorPool;
+    setAllocate.descriptorSetCount = 1;
+    setAllocate.pSetLayouts = &imageSetLayout;
+    VkDescriptorSet imageSet = VK_NULL_HANDLE;
+    vkAllocateDescriptorSets(device.logical, &setAllocate, &imageSet);
+
+    VkDescriptorImageInfo sampledWriteInfo{sampler, sampledView,
+                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo samplerWriteInfo{sampler, VK_NULL_HANDLE,
+                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    std::array<VkWriteDescriptorSet, 2> writes{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = imageSet;
+    writes[0].dstBinding = 8;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[0].pImageInfo = &sampledWriteInfo;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = imageSet;
+    writes[1].dstBinding = 16;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    writes[1].pImageInfo = &samplerWriteInfo;
+    vkUpdateDescriptorSets(device.logical,
+                           static_cast<std::uint32_t>(writes.size()),
+                           writes.data(),
+                           0,
+                           nullptr);
+
     VkAttachmentDescription attachment{};
     attachment.format = format;
     attachment.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -426,6 +569,8 @@ int main(int argc, char** argv)
 
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &imageSetLayout;
 
     VkPipelineLayout layout = VK_NULL_HANDLE;
     vkCreatePipelineLayout(device.logical, &layoutInfo, nullptr, &layout);
@@ -496,6 +641,27 @@ int main(int argc, char** argv)
     VkClearValue clearValue{};
     clearValue.color = {{red, green, blue, 1.0f}};
 
+    VkImageMemoryBarrier sampledToRead{};
+    sampledToRead.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    sampledToRead.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    sampledToRead.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    sampledToRead.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    sampledToRead.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    sampledToRead.image = sampledImage;
+    sampledToRead.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 2, 0, 1};
+    sampledToRead.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+    sampledToRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(command,
+                         VK_PIPELINE_STAGE_HOST_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         0,
+                         0,
+                         nullptr,
+                         0,
+                         nullptr,
+                         1,
+                         &sampledToRead);
+
     VkRenderPassBeginInfo passBegin{};
     passBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     passBegin.renderPass = renderPass;
@@ -505,6 +671,14 @@ int main(int argc, char** argv)
     passBegin.pClearValues = &clearValue;
     vkCmdBeginRenderPass(command, &passBegin, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdBindDescriptorSets(command,
+                            VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            layout,
+                            0,
+                            1,
+                            &imageSet,
+                            0,
+                            nullptr);
     vkCmdDraw(command, 3, 1, 0, 0);
     vkCmdEndRenderPass(command);
 

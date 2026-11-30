@@ -1477,20 +1477,38 @@ private:
         const std::uint32_t* u32 = &u32Id;
 
         m_imageU32Element = u32Id;
-        m_imageVec4 = NewId();
-        Op(OpTypeVector, {m_imageVec4, *f32, 4});
+        // The module may already declare a vector of the same shape - a fragment
+        // stage with a uvec2 stage input does - and Vulkan forbids two
+        // non-aggregate type declarations that agree. So an existing one is
+        // reused and only a missing one is declared here.
+        const auto vectorType = [&](IL::TypeId element, std::uint32_t count,
+                                    std::uint32_t elementId) -> std::uint32_t {
+            const IL::TypeId existing = m_module.types.FindVector(element, count);
+            if (existing != IL::InvalidType)
+            {
+                const auto id = EmitType(existing);
+                if (id)
+                    return *id;
+            }
+            const std::uint32_t id = NewId();
+            Op(OpTypeVector, {id, elementId, count});
+            return id;
+        };
+
+        const IL::TypeId f32TypeDecl = m_module.types.FindFloat(IL::FloatFormat::F32);
+        // The wave ballot declares its own uvec4 and uvec2 by hand; those are
+        // reused when they exist, because a module that reads a wave mask and
+        // samples an image would otherwise declare the same type twice.
+        m_imageVec4 = vectorType(f32TypeDecl, 4, *f32);
         m_imageVec4Element = f32Id;
-        m_imageVec2i = NewId();
-        Op(OpTypeVector, {m_imageVec2i, *u32, 2});
+        m_imageVec2i = m_ballotPairType != 0 ? m_ballotPairType : vectorType(u32Type, 2, *u32);
         // A query returns signed integers, so the result type is ivec2.
         m_imageInt32 = NewId();
         Op(OpTypeInt, {m_imageInt32, 32, 1});
-        m_imageVec2s = NewId();
-        Op(OpTypeVector, {m_imageVec2s, m_imageInt32, 2});
+        m_imageVec2s = vectorType(m_module.types.FindInt(32, true), 2, m_imageInt32);
         m_imageIntOne = NewId();
         Op(OpConstant, {m_imageInt32, m_imageIntOne, 1});
-        m_imageVec2f = NewId();
-        Op(OpTypeVector, {m_imageVec2f, f32Id, 2});
+        m_imageVec2f = vectorType(f32TypeDecl, 2, f32Id);
 
         // Compute has no derivatives, so sampling states the level explicitly:
         // level zero is a plain texel fetch through the sampler.

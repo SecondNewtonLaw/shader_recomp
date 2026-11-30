@@ -3613,6 +3613,46 @@ TEST_CASE("image_gather4_o shifts the gathered footprint", "[gfx][image][gather]
 #endif
 }
 
+TEST_CASE("a fragment bias sample keeps its float result type", "[gfx][image][sample]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagesamplebfrag.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the fragment bias fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Fragment;
+
+    // The descriptor words are stated, not pushed: a draw has no push constant
+    // range, and the values are not read by the image path anyway.
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // A fragment stage samples with the implicit level and a bias, which is the
+    // branch a compute stage never takes, so the emission is what this checks.
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a level query declares the derivative group", "[gfx][image][sample]")
 {
 #if !defined(SR_CORPUS_ROOT)

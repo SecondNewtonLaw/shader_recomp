@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`, proved against a two-level image and a two-level depth surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 131 of 133 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 70 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
+| Verification | `tests/sweep.ps1` on the detected GPU (AMD Radeon RX 9060 XT): 132 of 134 fixtures translated and accepted by the driver, two refused by design; `SR.ISAProbe` dumps the recompiled ISA for a module (`sudo`-free, `VK_AMD_shader_info`), and that disassembly assembles with the ROCm `llvm-mc` for gfx1200, so the ISA the driver emits is valid toolchain input; `tests/software.ps1` exercises 70 of them on SwiftShader with no failure and skips the 35 whose modules use constructs that device does not implement (64-bit conversions, 16-bit types, physical buffer pointers, float atomics, mesh) — the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction — (the rest need physical buffer pointers or half conversions it does not implement), so the emitted SPIR-V is checked against a second Vulkan implementation, not only the vendor driver; VS/PS and VS/GS/PS pipelines rasterised by `SR.VkDraw`; three mesh modules drawn through `SR.VkRun --mesh`; console container executed; coverage regenerated per generation | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -535,6 +535,22 @@ Each phase ends with something executable, not with a table entry.
    false with zero gradients at the 0.5 surface. `image_sample_c_b` stays
    refused: its bias would ride the same driver behaviour that ignores a bias
    in a compute stage, so it cannot be verified here.
+   The fragment branch is device-verified too: `SR.VkDraw` gained the binding
+   path it never had - a two-level `R32G32B32A32_SFLOAT` image holding 1..16 at
+   level 0 and 101..104 at level 1, a nearest sampler clamped to [0, 2], a
+   descriptor set with the sampled image at 8 and the sampler at 16, and the
+   layout transition and binding that go with them - and `gfx1030/imagesamplebfrag`
+   samples once with a bias of 1.0 and once plainly, exporting whether the two
+   differ in red. On the RX 9060 XT the draw reports 2080 of 4096 pixels and
+   `centre rgba: 255 0 0 255`: the biased sample read a level-1 texel and the
+   plain one stayed at level 0, which is the branch a compute stage never takes.
+   Two emitter defects had to be fixed for that fixture to exist at all, both
+   found by dumping the rejected words: the image declarations declared their own
+   `uvec2` beside the wave-ballot one and beside a module's own, which Vulkan
+   rejects as a duplicate non-aggregate type, and reusing the ballot's `uvec4` for
+   the image result type then made a float sample return `uvec4`. The image
+   vector types are now taken from the module or from the ballot declaration when
+   the shape and element agree, and a float image keeps its own `vec4`.
    The bias itself is device-verified in a compute stage: on the RX 9060 XT
    `gfx1030/imagesampleb` returns 101.0 and 102.0 for the biased sample - the
    level-1 texels - and 1.0 for the plain sample beside it at the same

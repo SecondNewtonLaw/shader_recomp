@@ -57,6 +57,7 @@ foreach ($case in $cases) {
     $options = @{
         "triangle"   = @("--test-abi")
         "solid"      = @("--test-abi")
+        "imagesamplebfrag" = @("--test-abi", "--user-data", "0,0,0,0,0,0,0,0,0,0,0,0")
         "userdata"   = @("--test-abi", "--user-data", "41")
         "readfirst"  = @("--test-abi", "--wave64")
         "waveballot" = @("--test-abi", "--wave64")
@@ -133,7 +134,7 @@ foreach ($case in $cases) {
         $name = $_.BaseName
         $stage = "compute"
         if ($name -eq "triangle" -or $name -eq "empty") { $stage = "vertex" }
-        if ($name -eq "solid") { $stage = "fragment" }
+        if ($name -eq "solid" -or $name -eq "imagesamplebfrag") { $stage = "fragment" }
         if ($name -eq "geometry" -or $name -eq "geometry_read" -or $name -eq "geometry_staged") { $stage = "geometry" }
         if ($name -eq "meshngg" -or $name -eq "meshngg2" -or $name -eq "meshnggalloc") { $stage = "mesh" }
 
