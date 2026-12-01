@@ -449,6 +449,16 @@ public:
                 m_devicePtrF32 = NewId();
                 Op(OpTypePointer, {m_devicePtrF32, 5349 /* PhysicalStorageBuffer */, *f32});
             }
+            if (UsesFloat64Atomic(m_module))
+            {
+                // Declared here rather than looked up: the IL keeps a 64-bit
+                // float atomic's operand as the u64 register pair, so no F64
+                // type is in the table to look up.
+                m_float64 = NewId();
+                Op(OpTypeFloat, {m_float64, 64});
+                m_devicePtrF64 = NewId();
+                Op(OpTypePointer, {m_devicePtrF64, 5349 /* PhysicalStorageBuffer */, m_float64});
+            }
             if (m_module.types.FindInt(64, false) != IL::InvalidType)
             {
                 const auto u64 = EmitType(m_module.types.FindInt(64, false));
@@ -717,6 +727,33 @@ private:
             const IL::Type& type = module.types.Get(static_cast<IL::TypeId>(index));
             if (type.kind == IL::TypeKind::Float && type.floatFormat == IL::FloatFormat::F64)
                 return true;
+        }
+        return false;
+    }
+
+    // A 64-bit float atomic needs an f64 type of its own. The IL carries the
+    // operand as the u64 register pair, so the type table has no F64 float and
+    // the emitter declares one: the atomic itself is a float operation.
+    [[nodiscard]] static bool UsesFloat64Atomic(const IL::Module& module)
+    {
+        for (const IL::Function& function : module.functions)
+        {
+            for (const IL::Block& block : function.blocks)
+            {
+                for (const IL::Instruction& instruction : block.body)
+                {
+                    if (instruction.op != IL::Op::Intrinsic ||
+                        instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::DeviceAtomic) ||
+                        instruction.payload == IL::NoPayload)
+                        continue;
+                    const auto* atomic = std::get_if<IL::DeviceAtomicDesc>(&module.payloads.Get(instruction.payload));
+                    if (atomic == nullptr || atomic->bits != 64)
+                        continue;
+                    if (atomic->kind == IL::DeviceAtomicKind::MinFloat ||
+                        atomic->kind == IL::DeviceAtomicKind::MaxFloat)
+                        return true;
+                }
+            }
         }
         return false;
     }
@@ -1699,7 +1736,7 @@ private:
             Op(OpCapability, {9}); // Float16
         if (UsesInt16(m_module))
             Op(OpCapability, {22}); // Int16
-        if (UsesFloat64(m_module))
+        if (UsesFloat64(m_module) || UsesFloat64Atomic(m_module))
             Op(OpCapability, {10}); // Float64
         // Declaring the subgroup id or size builtin needs GroupNonUniform as
         // well, and a capability may only be declared once.
@@ -1755,8 +1792,10 @@ private:
             m_useDeviceMemory = true;
         }
         // A float atomic needs the float-atomic family: min and max come from
-        // SPV_EXT_shader_atomic_float and nothing else in the module uses it.
+        // SPV_EXT_shader_atomic_float and nothing else in the module uses it. The
+        // 64-bit form has a capability of its own.
         bool floatAtomic = false;
+        bool floatAtomic64 = false;
         for (const IL::Function& function : m_module.functions)
         {
             for (const IL::Block& block : function.blocks)
@@ -1772,7 +1811,12 @@ private:
                         if (atomic != nullptr &&
                             (atomic->kind == IL::DeviceAtomicKind::MinFloat ||
                              atomic->kind == IL::DeviceAtomicKind::MaxFloat))
-                            floatAtomic = true;
+                        {
+                            if (atomic->bits == 64)
+                                floatAtomic64 = true;
+                            else
+                                floatAtomic = true;
+                        }
                     }
                     if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::ImageAtomic))
                     {
@@ -1786,11 +1830,15 @@ private:
                 }
             }
         }
-        if (floatAtomic)
+        if (floatAtomic || floatAtomic64)
         {
             // The min/max float atomics come from the "min_max" SPIR-V
-            // extension, not from the add one.
-            Op(OpCapability, {5612}); // AtomicFloat32MinMaxEXT
+            // extension, not from the add one, and the 64-bit form has its own
+            // capability (measured with spirv-as: 5613).
+            if (floatAtomic)
+                Op(OpCapability, {5612}); // AtomicFloat32MinMaxEXT
+            if (floatAtomic64)
+                Op(OpCapability, {5613}); // AtomicFloat64MinMaxEXT
             EmitExtension("SPV_EXT_shader_atomic_float_min_max");
         }
         if (m_useGlsl)
@@ -4208,10 +4256,15 @@ private:
             // atomic itself.
             const bool floatOp = payload->kind == IL::DeviceAtomicKind::MinFloat ||
                                  payload->kind == IL::DeviceAtomicKind::MaxFloat;
-            const IL::TypeId intType =
-                m_module.types.FindInt(floatOp ? 32 : payload->bits, false);
-            const auto resultType = EmitType(
-                floatOp ? m_module.types.FindFloat(IL::FloatFormat::F32) : intType);
+            const IL::TypeId intType = m_module.types.FindInt(payload->bits, false);
+            // The float result type is the f32 the table holds, or the f64 this
+            // emitter declared for the 64-bit forms.
+            const IL::TypeId floatType = payload->bits == 64
+                                             ? IL::InvalidType
+                                             : m_module.types.FindFloat(IL::FloatFormat::F32);
+            const auto resultType = floatOp ? (payload->bits == 64 ? Result<std::uint32_t>(m_float64)
+                                                                   : EmitType(floatType))
+                                            : EmitType(intType);
             if (!resultType)
                 return std::unexpected(resultType.error());
             const auto scope = U32Constant(1);   // Device
@@ -4222,7 +4275,10 @@ private:
                 return std::unexpected(semantics.error());
 
             const std::uint32_t atomicPointerType =
-                floatOp && m_devicePtrF32 != 0 ? m_devicePtrF32 : pointerType;
+                floatOp ? (payload->bits == 64 ? m_devicePtrF64 : m_devicePtrF32) : pointerType;
+            if (atomicPointerType == 0)
+                return std::unexpected(EmitError(
+                    "SR-SPV-121", "no device pointer type for the atomic operand", instruction.sourcePc));
             const std::uint32_t pointer = NewId();
             Op(OpConvertUToPtr, {atomicPointerType, pointer, *address});
 
@@ -5091,6 +5147,9 @@ private:
     bool m_useDeviceMemory = false;
     std::uint32_t m_devicePtrU32 = 0;
     std::uint32_t m_devicePtrF32 = 0;
+    std::uint32_t m_devicePtrF64 = 0;
+    // The f64 value type a 64-bit float atomic operates on.
+    std::uint32_t m_float64 = 0;
     std::uint32_t m_devicePtrU64 = 0;
     bool m_usePushConstants = false;
     std::uint32_t m_pushVar = 0;

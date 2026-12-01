@@ -5245,9 +5245,12 @@ private:
         std::uint8_t bits;
     };
 
-    // The integer atomics map onto one IL operation each. The float ones are
-    // absent on purpose: they need SPV_EXT_shader_atomic_float, so they fall to
-    // the buffer shape default and are refused by name.
+    // The integer atomics map onto one IL operation each. The float min/max
+    // ones need SPV_EXT_shader_atomic_float_min_max and the 64-bit forms are the
+    // same operation on a double: RDNA2 spells those `_fmin_x2`/`_fmax_x2`, where
+    // `_X2` is the width. The float compare-exchange is absent on purpose - SPIR-V
+    // has no float compare-exchange - so it falls to the shape default and is
+    // refused by name.
     [[nodiscard]] static std::optional<BufferAtomicShape> BufferAtomicShapeOf(Op op)
     {
         switch (op)
@@ -5308,6 +5311,12 @@ private:
             return BufferAtomicShape{IL::DeviceAtomicKind::MinFloat, 32};
         case Op::BufferAtomicMaxNumF32:
             return BufferAtomicShape{IL::DeviceAtomicKind::MaxFloat, 32};
+        // The 64-bit forms are the same operation on a double; the extension that
+        // spells them has a capability of its own.
+        case Op::BufferAtomicMinNumF64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MinFloat, 64};
+        case Op::BufferAtomicMaxNumF64:
+            return BufferAtomicShape{IL::DeviceAtomicKind::MaxFloat, 64};
         default:
             return std::nullopt;
         }
@@ -7233,10 +7242,13 @@ private:
         return DsWriteDest(instruction, value);
     }
 
-    // s_memtime: the 64-bit shader cycle counter. SPIR-V exposes exactly this
-    // as the shader clock, so the pair is a clock read rather than a guess at
-    // the hardware counter's encoding. s_memrealtime stays refused: it is a
-    // real-time counter, and SPIR-V has only the one clock.
+    // s_memtime and s_memrealtime: the 64-bit counter pair. SPIR-V exposes one
+    // clock, OpReadClockKHR at device scope, so both read it. The difference is
+    // the epoch and the unit, and it is stated rather than hidden: the hardware's
+    // s_memtime counts cycles and s_memrealtime counts wall-clock nanoseconds,
+    // while the shader clock counts implementation-defined ticks from the start of
+    // the device - monotonic, and correct for the usual use of subtracting two
+    // reads, but not comparable with an absolute timestamp.
     [[nodiscard]] Result<void> LiftMemTime(const DecodedInstruction& instruction)
     {
         const IL::ValueId value = m_builder.IntrinsicValue(m_module.types.U64(),
@@ -12450,10 +12462,9 @@ private:
         case Op::S_MemTime:
             return LiftMemTime(instruction);
         case Op::S_MemRealtime:
-            return std::unexpected(LiftError(
-                "SR-GFX-LIFT-076",
-                "s_memrealtime reads a real-time counter and SPIR-V exposes only the shader clock",
-                instruction.pc));
+            // The closest spelling SPIR-V has; the epoch and unit differ and the
+            // docs say so. A shader that subtracts two reads is unaffected.
+            return LiftMemTime(instruction);
         case Op::S_Nop:
         case Op::S_Clause:
         case Op::S_DelayAlu:

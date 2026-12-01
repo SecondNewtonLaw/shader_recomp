@@ -692,6 +692,16 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                         break;
                     case DeviceAtomicKind::MinFloat:
                     {
+                        if (wide)
+                        {
+                            // A 64-bit atomic carries a double in the same word.
+                            const double left = std::bit_cast<double>(old);
+                            const double right = std::bit_cast<double>(value);
+                            const double chosen =
+                                std::isnan(right) ? left : (std::isnan(left) ? right : std::fmin(left, right));
+                            next = std::bit_cast<std::uint64_t>(chosen);
+                            break;
+                        }
                         // Float atomics carry 32-bit float bits in the same word.
                         const float left = std::bit_cast<float>(static_cast<std::uint32_t>(old));
                         const float right = std::bit_cast<float>(static_cast<std::uint32_t>(value));
@@ -701,6 +711,15 @@ Result<ExecutionResult> Interpret(const Module& module, const ExecutionOptions& 
                     }
                     case DeviceAtomicKind::MaxFloat:
                     {
+                        if (wide)
+                        {
+                            const double left = std::bit_cast<double>(old);
+                            const double right = std::bit_cast<double>(value);
+                            const double chosen =
+                                std::isnan(right) ? left : (std::isnan(left) ? right : std::fmax(left, right));
+                            next = std::bit_cast<std::uint64_t>(chosen);
+                            break;
+                        }
                         const float left = std::bit_cast<float>(static_cast<std::uint32_t>(old));
                         const float right = std::bit_cast<float>(static_cast<std::uint32_t>(value));
                         const float chosen = std::isnan(right) ? left : (std::isnan(left) ? right : std::fmax(left, right));

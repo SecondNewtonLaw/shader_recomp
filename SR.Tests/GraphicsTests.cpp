@@ -1949,6 +1949,166 @@ TEST_CASE("user data reaches the shader as values", "[gfx][userdata]")
 #endif
 }
 
+
+// True when the module declares `capability`. A capability instruction is
+// `(2 << 16) | 17` followed by its operand.
+static bool DeclaresCapability(const std::vector<std::uint32_t>& words, std::uint32_t capability)
+{
+    for (std::size_t index = 0; index + 1 < words.size(); ++index)
+    {
+        if (words[index] == ((2u << 16) | 17u) && words[index + 1] == capability)
+            return true;
+    }
+    return false;
+}
+
+TEST_CASE("a 64-bit float minimum is an atomic on a double", "[gfx][atomic]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("atomicf64.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the 64-bit atomic fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(5, 0u);
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // buffer_atomic_fmin_x2 is the gfx1030 spelling of the 64-bit float minimum;
+    // later generations name it min_num_f64. It carries a double, so the
+    // descriptor says 64 bits and the float kind.
+    std::size_t float64Atomics = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::DeviceAtomic))
+                    continue;
+                const auto* atomic = instruction.payload != SR::IL::NoPayload
+                                         ? std::get_if<SR::IL::DeviceAtomicDesc>(
+                                               &module->payloads.Get(instruction.payload))
+                                         : nullptr;
+                REQUIRE(atomic != nullptr);
+                if (atomic->kind != SR::IL::DeviceAtomicKind::MinFloat)
+                    continue;
+                REQUIRE(atomic->bits == 64u);
+                ++float64Atomics;
+            }
+        }
+    }
+    REQUIRE(float64Atomics == 1u);
+
+    // The model runs the wide branch with the surface holding 3.0 and the
+    // operand 2.0: the atomic keeps the smaller value, so it returns the 3.0 it
+    // replaced and leaves 2.0 behind. Both differ from each other and from zero,
+    // so a 32-bit branch (which would read the low word as a float) cannot pass.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.deviceMemory[0] = 0u;
+    executionOptions.deviceMemory[4] = 0x40080000u; // 3.0
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    REQUIRE(execution->buffer.at(2) == 0u);
+    REQUIRE(execution->buffer.at(3) == 0x40080000u); // the replaced 3.0
+    REQUIRE(execution->device.at(0) == 0u);
+    REQUIRE(execution->device.at(4) == 0x40000000u); // 2.0
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+
+    // The extension's own capability, measured with spirv-as (5613), and the
+    // 32-bit one is absent because the module never uses it.
+    REQUIRE(DeclaresCapability(emission->words, 5613u));
+    REQUIRE_FALSE(DeclaresCapability(emission->words, 5612u));
+    REQUIRE(DeclaresCapability(emission->words, 10u)); // Float64
+    // OpAtomicFMinEXT is opcode 5614.
+    bool fmin = false;
+    for (std::size_t index = 0; index < emission->words.size(); ++index)
+    {
+        if ((emission->words[index] & 0xFFFFu) == 5614u)
+            fmin = true;
+    }
+    REQUIRE(fmin);
+#endif
+}
+
+TEST_CASE("the real-time counter reads the shader clock", "[gfx][clock]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("memrealtime.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the real-time counter fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // SPIR-V has one clock. s_memrealtime is lifted as that clock read, twice.
+    std::size_t clocks = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op == SR::IL::Op::Intrinsic &&
+                    instruction.subop == static_cast<std::uint16_t>(SR::IL::IntrinsicId::Clock))
+                    ++clocks;
+            }
+        }
+    }
+    REQUIRE(clocks == 2u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+    REQUIRE(DeclaresCapability(emission->words, 5055u)); // ShaderClockKHR
+#endif
+}
+
 TEST_CASE("a nested loop and a mid-loop exit reach the buffer", "[gfx][flow]")
 {
 #if !defined(SR_CORPUS_ROOT)

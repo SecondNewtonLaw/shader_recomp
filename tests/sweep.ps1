@@ -145,6 +145,8 @@ foreach ($case in $cases) {
         "imagesampleg16" = @("--test-abi", "--user-data-push", "12")
         "flow2" = @("--test-abi")
         "userdatavalues" = @("--test-abi", "--user-data-push", "4", "--user-data", "7,9,256,74565")
+        "atomicf64" = @("--test-abi", "--user-data-push", "5")
+        "memrealtime" = @("--test-abi")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")
         "meshngg" = @("--test-abi", "--mesh", "--gs-output-registers", "2")

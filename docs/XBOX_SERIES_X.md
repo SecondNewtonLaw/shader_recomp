@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the coarse-derivative samples as gradient samples, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`/`_c_cd`, the `_g16` packed gradient pair and the float min/max atomics, proved against a two-level image, a two-level depth surface and an R32_SFLOAT storage surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | the software device only. `tests/sweep.ps1` translates the corpus and sets the SwiftShader manifest; `tests/software.ps1` executes 72 of the modules there with 0 failures and skips 37 whose constructs that device does not implement (the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction); `tests/validated.ps1` runs a fixture with core, synchronization and best-practice validation and fails on any `Validation Error`; `tests/images.ps1` checks the level, bias, comparison, gradient and coarse-derivative samples against a two-level image and a two-level depth surface; `tests/graphics.ps1` draws the vertex and fragment pair on the software device and requires the pixel at the centre to be the colour the two stages computed (2080 pixels, 255 0 0 255), and draws a fragment stage that samples a two-level image with a bias and exports whether the biased sample reached level 1 (red at the centre); `tests/dataflow.ps1` compares the words each data-flow fixture stores against the buffer the IL interpreter computes for the same module, so the oracle cannot drift from the model - buffernarrow, bufferwide, typedmubuf, typedbufd16, typedbufd16hi, tbufferstore and userdatavalues all agree; `tests/flow.ps1` runs shaders whose control flow is the point - two counted loops with both branch directions, and a nested loop followed by a loop whose exit test sits in the middle - and compares the words they store against the values their source computes (1003/106 and 20/6/4); `tests/atomics.ps1` covers the buffer atomics on the buffer the dispatch addresses. The tools refuse to create a device on a vendor GPU: a hung AMD driver took the desktop down while these probes ran, so `SR.ISAProbe` and the driver-ISA round trip no longer run at all | title shader pack sweep |
+| Verification | the software device only. `tests/sweep.ps1` translates the corpus and sets the SwiftShader manifest; `tests/software.ps1` executes 76 of the modules there with 0 failures and skips 39 whose constructs that device does not implement (the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction); `tests/validated.ps1` runs a fixture with core, synchronization and best-practice validation and fails on any `Validation Error`; `tests/images.ps1` checks the level, bias, comparison, gradient and coarse-derivative samples against a two-level image and a two-level depth surface; `tests/graphics.ps1` draws the vertex and fragment pair on the software device and requires the pixel at the centre to be the colour the two stages computed (2080 pixels, 255 0 0 255), and draws a fragment stage that samples a two-level image with a bias and exports whether the biased sample reached level 1 (red at the centre); `tests/dataflow.ps1` compares the words each data-flow fixture stores against the buffer the IL interpreter computes for the same module, so the oracle cannot drift from the model - buffernarrow, bufferwide, typedmubuf, typedbufd16, typedbufd16hi, tbufferstore and userdatavalues all agree; `tests/flow.ps1` runs shaders whose control flow is the point - two counted loops with both branch directions, and a nested loop followed by a loop whose exit test sits in the middle - and compares the words they store against the values their source computes (1003/106 and 20/6/4); `tests/atomics.ps1` covers the buffer atomics on the buffer the dispatch addresses. The tools refuse to create a device on a vendor GPU: a hung AMD driver took the desktop down while these probes ran, so `SR.ISAProbe` and the driver-ISA round trip no longer run at all | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 981 of its 1030 decoded opcodes (of 1149 in the
-   XML), gfx1030 981 of 1030 (of 1153), gfx1200 1603 of 1721 decoded (the
+   count beside it: gfx10 lifts 984 of its 1030 decoded opcodes (of 1149 in the
+   XML), gfx1030 984 of 1030 (of 1153), gfx1200 1605 of 1721 decoded (the
    table carries aliases of instructions the XML counts once, which is why the
    the VOPC compare forms and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). The counting itself had to be fixed before those
@@ -589,6 +589,40 @@ Each phase ends with something executable, not with a table entry.
    code and visible to the counter. Together that moved gfx1030 from 968 of 1021 to
    981 of 1030 with no new lift in the first step - a report that had been hiding
    thirteen instructions.
+   Two instructions that no direct spelling covers are emulated rather than
+   refused, and both emulate the hardware's *meaning* rather than its encoding.
+   `s_memrealtime` is a 64-bit real-time counter; SPIR-V has exactly one clock,
+   `OpReadClockKHR` from `SPV_KHR_shader_clock` (capability 5055), so the pair
+   reads that clock. The difference is stated rather than hidden: the hardware's
+   counter is wall-clock nanoseconds, the shader clock counts
+   implementation-defined ticks from the start of the device. A shader that
+   subtracts two reads - the usual reason to read it - is unaffected; one that
+   compares against an absolute timestamp is not, and no encoding can make that
+   true on this target. `gfx1030/memrealtime` reads the counter twice and stores
+   the difference of the low words.
+   The 64-bit float minimum and maximum are the other case, and the ISA naming had
+   to be measured before the lift could be written. RDNA2 spells them
+   `buffer_atomic_fmin_x2`/`fmax_x2`, where `_X2` is the 64-bit form; the
+   `*_min_num_f64` names in the RDNA3/LLVM tables are newer, and this assembler
+   rejects them for gfx1030 with "invalid instruction" - the first fixture was
+   written with the newer name and would not assemble at all. The lift maps them
+   to the float min/max kind with a 64-bit width, the emitter emits
+   `OpAtomicFMinEXT`/`OpAtomicFMaxEXT` with capability 5613
+   (`AtomicFloat64MinMaxEXT`, measured with `spirv-as`; the 32-bit form is 5612
+   and a module that uses only the wide form declares only 5613), and the
+   interpreter has a wide branch that operates on doubles.
+   One emitter detail is worth recording because it looks like a type bug and is
+   not: the IL carries a 64-bit atomic's operand as the u64 register pair, so the
+   type table has no `F64` float for the emitter to look up, and the first attempt
+   failed with `SR-SPV-001: invalid type id`. The emitter now declares
+   `OpTypeFloat 64` itself when a 64-bit float atomic is present, and the
+   `Float64` capability with it.
+   Neither can be dispatched here: SwiftShader aborts on `Int64` before it reaches
+   the clock or the double, so the gate skips both with the capability named. What
+   is checked is the lift, the module's validity, the descriptor (`MinFloat`, 64
+   bits), the capabilities (5613, not 5612; 5055) and, for the atomic, an executed
+   model assertion: seeded with 3.0 and given 2.0, the wide branch returns 3.0 and
+   stores 2.0, which no 32-bit branch can produce.
    The clamp on a gradient sample is refused with `SR-GFX-LIFT-104`. The clamp
    is a ceiling on the level and SPIR-V states only a floor (`MinLod`); the
    implicit-level clamp forms still lift in a compute stage because the level
