@@ -58,6 +58,8 @@ enum : unsigned
     kTypeCodeDouble = 4,
     kTypeCodeInteger = 7,
     kTypeCodePointer = 8,
+    kTypeCodeStructName = 19,
+    kTypeCodeStructNamed = 20,
     kTypeCodeFunction = 21,
 };
 
@@ -145,6 +147,9 @@ enum class TypeKind : std::uint8_t
     Double,
     Pointer,
     Function,
+    // A named struct: DXIL names its handle type and the element type of a
+    // structured buffer, and the resource metadata refers to both.
+    Struct,
 };
 
 struct Type
@@ -154,11 +159,14 @@ struct Type
     unsigned pointee = 0;               // Pointer
     unsigned returns = 0;               // Function
     std::vector<unsigned> parameters;   // Function
+    std::string name;                   // Struct
+    std::vector<unsigned> fields;       // Struct
 
     friend bool operator==(const Type& left, const Type& right)
     {
         return left.kind == right.kind && left.width == right.width && left.pointee == right.pointee &&
-               left.returns == right.returns && left.parameters == right.parameters;
+               left.returns == right.returns && left.parameters == right.parameters && left.name == right.name &&
+               left.fields == right.fields;
     }
 };
 
@@ -181,27 +189,43 @@ public:
         switch (id)
         {
         case TypeId::Void:
-            return Add(Type{TypeKind::Void, 0, 0, 0, {}});
+            return Add(Type{TypeKind::Void, 0, 0, 0, {}, {}, {}});
         case TypeId::I1:
-            return Add(Type{TypeKind::Integer, 1, 0, 0, {}});
+            return Add(Type{TypeKind::Integer, 1, 0, 0, {}, {}, {}});
         case TypeId::I8:
-            return Add(Type{TypeKind::Integer, 8, 0, 0, {}});
+            return Add(Type{TypeKind::Integer, 8, 0, 0, {}, {}, {}});
         case TypeId::I16:
-            return Add(Type{TypeKind::Integer, 16, 0, 0, {}});
+            return Add(Type{TypeKind::Integer, 16, 0, 0, {}, {}, {}});
         case TypeId::I32:
-            return Add(Type{TypeKind::Integer, 32, 0, 0, {}});
+            return Add(Type{TypeKind::Integer, 32, 0, 0, {}, {}, {}});
         case TypeId::I64:
-            return Add(Type{TypeKind::Integer, 64, 0, 0, {}});
+            return Add(Type{TypeKind::Integer, 64, 0, 0, {}, {}, {}});
         case TypeId::F32:
-            return Add(Type{TypeKind::Float, 0, 0, 0, {}});
+            return Add(Type{TypeKind::Float, 0, 0, 0, {}, {}, {}});
         case TypeId::F64:
-            return Add(Type{TypeKind::Double, 0, 0, 0, {}});
+            return Add(Type{TypeKind::Double, 0, 0, 0, {}, {}, {}});
         case TypeId::Ptr:
             // A pointer without a stated pointee is never produced by the
             // lowering; i8 keeps the table total.
             return Pointer(Scalar(TypeId::I8));
+        case TypeId::Handle:
+            // The value dx.op.createHandle returns; DXIL spells it as a named
+            // struct holding a pointer.
+            return Struct("dx.types.Handle", {Pointer(Scalar(TypeId::I8))});
+        case TypeId::Buffer:
+            // The element type the test ABI's buffer is declared over.
+            return Struct("class.RWStructuredBuffer<unsigned int>", {Scalar(TypeId::I32)});
         }
         return Scalar(TypeId::I32);
+    }
+
+    unsigned Struct(std::string name, std::vector<unsigned> fields)
+    {
+        Type type;
+        type.kind = TypeKind::Struct;
+        type.name = std::move(name);
+        type.fields = std::move(fields);
+        return Add(std::move(type));
     }
 
     unsigned Pointer(unsigned pointee)
@@ -304,7 +328,7 @@ private:
     {
         // Type 0 is void: the reader builds its table in the order written, and
         // every writer before this one has put void first.
-        m_types.Add(Type{TypeKind::Void, 0, 0, 0, {}});
+        m_types.Add(Type{TypeKind::Void, 0, 0, 0, {}, {}, {}});
 
         for (const auto& function : m_program.functions)
         {
@@ -355,6 +379,25 @@ private:
         AddConstant(Value::ConstantInt(6, TypeId::I32));
         AddConstant(Value::ConstantInt(m_program.shaderModelMinor, TypeId::I32));
         AddConstant(Value::ConstantInt(mdValidatorMinor, TypeId::I32));
+
+        if (m_program.testBuffer)
+        {
+            AddConstant(Value::ConstantInt(12, TypeId::I32)); // structured buffer
+            // The metadata names the resource's element type as an `undef` of a
+            // pointer to it, so that type has to exist in the table and so does a
+            // constant carrying it.
+            const unsigned bufferPointer = m_types.Pointer(m_types.Scalar(TypeId::Buffer));
+            bool present = false;
+            for (const Constant& constant : m_constants)
+                present = present || constant.type == bufferPointer;
+            if (!present)
+            {
+                Constant constant;
+                constant.type = bufferPointer;
+                constant.kind = ConstantKind::Undef;
+                m_constants.push_back(constant);
+            }
+        }
         // The metadata names the thread group size, so its values have to exist in
         // the pool before the metadata is built.
         for (const std::uint32_t extent : m_program.workgroupSize)
@@ -561,6 +604,12 @@ private:
             threads.push_back(Operand(value));
         }
         const unsigned mdThreads = AddNode(std::move(threads));
+
+        // The properties carry the thread group size. The usage flags a shader with
+        // resources must also declare (tag 0) are not written yet: the validator
+        // derives them from the module, and trial values made it crash rather than
+        // refuse, so they wait for the semantics to be read out of DXC instead of
+        // guessed.
         const unsigned mdProperties = AddNode({Operand(mdFour), Operand(mdThreads)});
 
         // The entry point names the function itself, so its value id is the
@@ -582,14 +631,67 @@ private:
         m_metadata.push_back(std::move(function));
         const unsigned mdEntryFunction = static_cast<unsigned>(m_metadata.size() - 1);
 
+        // The entry point names the resources it binds. A module that writes the
+        // test ABI's buffer declares one UAV at register u0.
+        unsigned mdResources = 0;
+        if (m_program.testBuffer)
+            mdResources = BuildResources();
+
         const unsigned mdEntryName = AddString(m_program.entryPoint);
-        const unsigned mdEntryPoint =
-            AddNode({Operand(mdEntryFunction), Operand(mdEntryName), 0, 0, Operand(mdProperties)});
+        const unsigned mdEntryPoint = AddNode({Operand(mdEntryFunction), Operand(mdEntryName), 0,
+                                               mdResources != 0 ? Operand(mdResources) : 0,
+                                               Operand(mdProperties)});
 
         m_namedMetadata.push_back({"dx.version", {mdVersion}});
         m_namedMetadata.push_back({"dx.valver", {mdValver}});
         m_namedMetadata.push_back({"dx.shaderModel", {mdShaderModel}});
         m_namedMetadata.push_back({"dx.entryPoints", {mdEntryPoint}});
+    }
+
+    // !dx.resources = !{srvs, uavs, cbufs, samplers}, where a uav is
+    // !{rangeId, <element type>, name, space, lower, size, kind, coherent, rw, ro,
+    //   !{component type, stride}}.
+    unsigned BuildResources()
+    {
+        const unsigned mdOne = AddValue(TypeId::I32, Value::ConstantInt(1, TypeId::I32));
+        const unsigned mdStride = AddValue(TypeId::I32, Value::ConstantInt(4, TypeId::I32));
+        const unsigned mdType = AddNode({Operand(mdOne), Operand(mdStride)});
+
+        const unsigned bufferPointer = m_types.Pointer(m_types.Scalar(TypeId::Buffer));
+        unsigned elementType = 0;
+        for (const Constant& constant : m_constants)
+        {
+            if (constant.type != bufferPointer)
+                continue;
+            Metadata entry;
+            entry.kind = Metadata::Kind::Value;
+            entry.type = bufferPointer;
+            entry.valueId = constant.valueId;
+            m_metadata.push_back(std::move(entry));
+            elementType = static_cast<unsigned>(m_metadata.size() - 1);
+            break;
+        }
+
+        const unsigned mdZero = AddValue(TypeId::I32, Value::ConstantInt(0, TypeId::I32));
+        const unsigned mdKind = AddValue(TypeId::I32, Value::ConstantInt(12, TypeId::I32));
+        const unsigned mdFalse = AddValue(TypeId::I1, Value::ConstantInt(0, TypeId::I1));
+        const unsigned mdName = AddString("");
+
+        const unsigned mdResource =
+            AddNode({Operand(mdZero),            // range id
+                     Operand(elementType),       // element type
+                     Operand(mdName),            // name
+                     Operand(mdZero),            // space
+                     Operand(mdZero),            // lower bound
+                     Operand(mdOne),             // size: one element per register
+                     Operand(mdKind),            // structured buffer
+                     Operand(mdFalse),           // globally coherent
+                     Operand(mdFalse),           // read-write
+                     Operand(mdFalse),           // read-only
+                     Operand(mdType)});          // element layout
+
+        const unsigned mdUavs = AddNode({Operand(mdResource)});
+        return AddNode({0, Operand(mdUavs), 0, 0});
     }
 
     [[nodiscard]] std::string StageName() const
@@ -668,6 +770,18 @@ private:
                 for (const unsigned parameter : type.parameters)
                     record.push_back(parameter);
                 m_stream.Record(kTypeCodeFunction, record);
+                break;
+            }
+            case TypeKind::Struct:
+            {
+                // The name is a record of its own, immediately before the struct
+                // that uses it.
+                if (!type.name.empty())
+                    m_stream.StringRecord(kTypeCodeStructName, type.name);
+                std::vector<std::uint64_t> record{0}; // not packed
+                for (const unsigned field : type.fields)
+                    record.push_back(field);
+                m_stream.Record(kTypeCodeStructNamed, record);
                 break;
             }
             }

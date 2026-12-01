@@ -29,6 +29,10 @@ std::string_view TypeName(TypeId type)
         return "double";
     case TypeId::Ptr:
         return "ptr";
+    case TypeId::Handle:
+        return "dx.types.Handle";
+    case TypeId::Buffer:
+        return "class.RWStructuredBuffer<unsigned int>";
     }
     return "void";
 }

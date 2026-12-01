@@ -15,6 +15,9 @@ namespace {
 // DXIL's intrinsic opcodes, from DxilOperations.cpp. A call states the opcode as
 // its first argument, and the validator checks it against the callee.
 constexpr std::uint32_t kThreadIdOpcode = 93;
+constexpr std::uint32_t kCreateHandleOpcode = 57;
+constexpr std::uint32_t kBufferStoreOpcode = 69;
+constexpr std::uint8_t kResourceClassUav = 1;
 
 Diagnostic MakeError(std::string code, std::string message, std::uint32_t offset)
 {
@@ -317,6 +320,16 @@ private:
             if (!value)
                 return std::unexpected(value.error());
 
+            // A conversion to the type the value already has is not an instruction:
+            // LLVM refuses a cast that does not change the type, and DXIL refuses
+            // the module. The result is the operand.
+            if (instruction.results.size() == 1 && MapType(m_module, function.values.at(instruction.results[0]).type) ==
+                                                       value->type)
+            {
+                (void)m_values.emplace(instruction.results[0], *value);
+                return {};
+            }
+
             InstructionId id = InstructionId::BitCast;
             switch (static_cast<IL::ConvertOp>(instruction.subop))
             {
@@ -408,6 +421,38 @@ private:
         }
         case IL::Op::Intrinsic:
         {
+            if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::TestBufferStore))
+            {
+                // The test ABI binds one structured buffer at u0: the store takes
+                // its handle, the element index and the value. The handle is
+                // created where the store is, which is what DXIL expects.
+                if (instruction.operands.size() < 2)
+                    return std::unexpected(MakeError("SR-DXIL-014", "test buffer store needs an index and a value", 0));
+
+                const auto offset = Operand(function, instruction.operands[0]);
+                if (!offset)
+                    return std::unexpected(offset.error());
+                const auto value = Operand(function, instruction.operands[1]);
+                if (!value)
+                    return std::unexpected(value.error());
+
+                m_program.testBuffer = true;
+
+                const auto handle = Instructions::Call(
+                    "dx.op.createHandle", TypeId::Handle, Value::ConstantInt(kCreateHandleOpcode, TypeId::I32),
+                    Value::ConstantInt(kResourceClassUav, TypeId::I8), Value::ConstantInt(0, TypeId::I32),
+                    Value::ConstantInt(0, TypeId::I32), Value::ConstantInt(0, TypeId::I1));
+                PushRaw(instruction, handle);
+
+                PushRaw(instruction, Instructions::Call(
+                                          "dx.op.bufferStore.i32", TypeId::Void,
+                                          Value::ConstantInt(kBufferStoreOpcode, TypeId::I32), handle, *offset,
+                                          Value::ConstantInt(0, TypeId::I32), *value,
+                                          Value::Undef(TypeId::I32), Value::Undef(TypeId::I32),
+                                          Value::Undef(TypeId::I32), Value::ConstantInt(1, TypeId::I8)));
+                return {};
+            }
+
             if (instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::SpecialReg) ||
                 instruction.payload == IL::NoPayload)
                 return std::unexpected(MakeError(

@@ -34,6 +34,11 @@ enum class TypeId : std::uint8_t
     // An opaque pointer. `pointee` on a Value names what it addresses, which is
     // what alloca and load state.
     Ptr,
+    // The value dx.op.createHandle returns: DXIL's named handle struct.
+    Handle,
+    // The element type the bound buffer is declared over, which the resource
+    // metadata names.
+    Buffer,
 };
 
 enum class InstructionId : std::uint16_t
@@ -282,6 +287,9 @@ public:
     // The thread group size the entry point declares, which the metadata and the
     // pipeline state validation record both state.
     std::array<std::uint32_t, 3> workgroupSize = {1, 1, 1};
+    // Whether the module binds the test ABI's buffer, which the resource metadata
+    // and the pipeline state validation record both describe.
+    bool testBuffer = false;
 };
 
 [[nodiscard]] std::string_view TypeName(TypeId type);
