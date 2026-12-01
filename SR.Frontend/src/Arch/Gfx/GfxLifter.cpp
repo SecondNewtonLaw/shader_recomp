@@ -3615,16 +3615,34 @@ private:
                              instruction.op == Op::TbufferStoreFormatXyz ||
                              instruction.op == Op::TbufferStoreFormatXyzw;
 
-        const std::uint32_t components = instruction.op == Op::TbufferLoadFormatX ||
-                                                 instruction.op == Op::TbufferStoreFormatX
-                                             ? 1
-                                             : instruction.op == Op::TbufferLoadFormatXy ||
-                                                       instruction.op == Op::TbufferStoreFormatXy
-                                                   ? 2
-                                                   : instruction.op == Op::TbufferLoadFormatXyz ||
-                                                             instruction.op == Op::TbufferStoreFormatXyz
-                                                         ? 3
-                                                         : 4;
+        // Every component count is named: a default of four would silently take
+        // an opcode this chain does not know and read one component too many.
+        const auto componentCount = [&instruction]() -> std::uint32_t {
+            switch (instruction.op)
+            {
+            case Op::TbufferLoadFormatX:
+            case Op::TbufferStoreFormatX:
+                return 1;
+            case Op::TbufferLoadFormatXy:
+            case Op::TbufferStoreFormatXy:
+                return 2;
+            case Op::TbufferLoadFormatXyz:
+            case Op::TbufferStoreFormatXyz:
+                return 3;
+            case Op::TbufferLoadFormatXyzw:
+            case Op::TbufferStoreFormatXyzw:
+                return 4;
+            default:
+                return 0;
+            }
+        }();
+        if (componentCount == 0)
+        {
+            return std::unexpected(LiftError("SR-GFX-LIFT-095",
+                                             "typed buffer form with no component count",
+                                             instruction.pc));
+        }
+        const std::uint32_t components = componentCount;
 
         // The instruction carries (data, number); the measured table names the
         // layout, and a pair it does not name is refused rather than guessed.
@@ -4411,19 +4429,16 @@ private:
         const bool compareAtZero = instruction.op == Op::ImageSampleCLz;
         const bool compareBiasSample = IsCompareBiasSample(instruction.op);
 
-        // A packed-half gradient carries two components per address dword, so
-        // its address block is two dwords shorter than the f32 spelling's. If the
-        // decoder ever distinguishes the two, the form must refuse rather than be
+        // A packed-half gradient packs two components per address dword, so its
+        // address block is two dwords shorter than the f32 spelling's. The flag is
+        // decoded, so the pair is read as two dwords and widened instead of being
         // read with the f32 layout, which would take the destination registers as
-        // the second half of the gradient.
-        if (halfGradientSample || compareHalfGradientSample)
-        {
-            return std::unexpected(LiftError(
-                "SR-GFX-LIFT-106",
-                "the 16-bit packed gradient modifier is not modelled yet, so this sample is refused "
-                "rather than read with the f32 address layout",
-                instruction.pc));
-        }
+        // the second half of the pair. The bit is consulted only for the gradient
+        // forms: the 2D_MSAA dimension sets it as well (a multisampled load
+        // encodes dword0 as 0x31), and the ISA defines packed halves only on the
+        // gradient family.
+        const bool halfGradient = instruction.imageG16 && (IsGradientSample(instruction.op) ||
+                                                           IsCompareGradientSample(instruction.op));
 
         // `image_load_by2`/`by4` read two or four horizontal elements from the
         // base coordinate, one register each. Nothing else about them differs
@@ -4906,9 +4921,27 @@ private:
                     }
                     return {};
                 };
+                // A `_g16` gradient packs two components per dword, so each dword
+                // becomes two of the four the emitter wants.
+                const auto pushHalfGradient = [&](std::uint32_t first) -> Result<void> {
+                    for (std::uint32_t index = first; index < first + 2; ++index)
+                    {
+                        const auto packed = readAddress(index);
+                        if (!packed)
+                            return std::unexpected(packed.error());
+                        const IL::ValueId low =
+                            Bin(instruction, IL::BinaryOp::And, *packed, m_builder.ConstantU32(0xFFFFu));
+                        const IL::ValueId high =
+                            Bin(instruction, IL::BinaryOp::LShr, *packed, m_builder.ConstantU32(16));
+                        coordinates.push_back(WidenHalf(instruction, low));
+                        coordinates.push_back(WidenHalf(instruction, high));
+                    }
+                    return {};
+                };
                 if (gradientSample)
                 {
-                    const auto pushed = pushGradient(2 + addressBase);
+                    const auto pushed = halfGradient ? pushHalfGradient(2 + addressBase)
+                                                     : pushGradient(2 + addressBase);
                     if (!pushed)
                         return std::unexpected(pushed.error());
                 }
@@ -4941,7 +4974,8 @@ private:
                     // uses for its own pair.
                     if (compareGradientSample)
                     {
-                        const auto pushed = pushGradient(3 + addressBase);
+                        const auto pushed = halfGradient ? pushHalfGradient(3 + addressBase)
+                                                         : pushGradient(3 + addressBase);
                         if (!pushed)
                             return std::unexpected(pushed.error());
                     }

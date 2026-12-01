@@ -255,3 +255,26 @@ if ($msaaWords.Count -lt 4 -or $msaaWords[0] -ne "1056964608" -or $msaaWords[1] 
 }
 
 Write-Host "PASS: image_msaa_load read four samples of the multisampled surface through OpImageRead's Sample operand"
+
+# image_sample_d_g16 packs the gradient as two halves per dword: dx.xy in one,
+# dy.xy in the next. The same 0.5 texels-per-unit gradient over the 4x4 level 0 is
+# LOD 1, so the sample must read a level-1 texel (red 101) like the f32 spelling.
+$g16Fixture = Join-Path $root "tests/corpus/gfx1030/imagesampleg16.hsaco"
+$g16Translated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imagesampleg16.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --spirv $g16Translated $g16Fixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the packed-half gradient fixture did not translate"
+    exit 1
+}
+$g16Run = & $vkrun $g16Translated 1 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the packed-half gradient fixture did not run: $g16Run"
+    exit 1
+}
+$g16Words = @((($g16Run -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($g16Words.Count -lt 1 -or $g16Words[0] -ne "1120534528") {
+    Write-Host "FAIL: expected the packed gradient to select level 1 (101.0), got '$($g16Words -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: image_sample_d_g16 widened its packed halves into the gradient pair and read level 1 (101.0)"

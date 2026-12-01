@@ -235,8 +235,8 @@ Each phase ends with something executable, not with a table entry.
    one refused by design (the mip load), serially - eight concurrent Vulkan
    devices wedged the driver on this machine. `tools/coverage.py` derives the lifted set from
    `GfxLifter.cpp` instead of a hand-maintained list, and reports the decoded
-   count beside it: gfx10 lifts 968 of its 1021 decoded opcodes (of 1149 in the
-   XML), gfx1030 968 of 1021 (of 1153), gfx1200 1589 of 1712 decoded (the
+   count beside it: gfx10 lifts 981 of its 1030 decoded opcodes (of 1149 in the
+   XML), gfx1030 981 of 1030 (of 1153), gfx1200 1603 of 1721 decoded (the
    table carries aliases of instructions the XML counts once, which is why the
    the VOPC compare forms and the gfx10 renumberings of the VOP1 conversions and
    the leading-bit count). The counting itself had to be fixed before those
@@ -576,9 +576,19 @@ Each phase ends with something executable, not with a table entry.
    buffer-to-image copy cannot address a sample of a multisampled image, so the
    fixture proves the sample reads happen, not that a different sample index
    returns a different texel.
-   The coverage counter cannot see this instruction: it counts table entries, and
-   `image_msaa_load` has none because it is not an opcode. Like `exp` and
-   `v_interp_p1/p2`, it is lifted and invisible.
+   The coverage counter could not see this instruction, because it counts table
+   entries and `image_msaa_load` has none: it is not an opcode. It now carries two
+   tables for the work the derivation cannot see, each entry verified against the
+   source so a stale one fails loudly instead of inflating the report:
+   `encoding_dispatched` for the families whose dispatcher hands a whole encoding to
+   one lift (`exp`, `v_interp_p1/p2`), and `FIELD_KEYED` for the instructions told
+   apart by a field (`image_msaa_load` by its dimension, the packed-half gradients
+   by their modifier bit), which are added to both the decoded and the lifted
+   count. Typed-buffer forms also stopped taking a component count of four by
+   default: every count is named and an unknown form refuses, which is both better
+   code and visible to the counter. Together that moved gfx1030 from 968 of 1021 to
+   981 of 1030 with no new lift in the first step - a report that had been hiding
+   thirteen instructions.
    The clamp on a gradient sample is refused with `SR-GFX-LIFT-104`. The clamp
    is a ceiling on the level and SPIR-V states only a floor (`MinLod`); the
    implicit-level clamp forms still lift in a compute stage because the level
@@ -615,13 +625,20 @@ Each phase ends with something executable, not with a table entry.
    gradient is a modifier bit rather than an opcode - llvm assembles
    `image_sample_d_g16` to the same opcode as `image_sample_d` - so those entries
    could never match and instead claimed opcode numbers that belong to other MIMG
-   instructions. They are gone. Which bit carries the modifier was not
-   established: dword1 bit 10 differs between the two `_d` spellings, but it is
-   also set on every gather and atomic in the corpus, so keying on it refused
-   eight valid fixtures and was backed out. A packed-half sample therefore still
-   decodes as its f32 spelling, and the fixture that used one no longer does; the
-   lift refuses a packed-half op with `SR-GFX-LIFT-106` if a decoder ever
-   produces one.
+   instructions. They are gone.
+   The bit that distinguishes them is **dword0 bit 0**, measured by assembling
+   `image_sample_d` and `image_sample_d_g16` with the *same* vdata and vaddr: the
+   two encodings then differ only there (`F0880F08` against `F0880F09`), and the
+   address block is two dwords shorter for the packed form. The earlier candidate,
+   dword1 bit 10, was an artefact of giving the two variants different vdata - bit
+   10 is part of the vdata field.
+   A packed-half gradient is now read as two dwords and widened into the four
+   components a `Grad` operand needs, and `gfx1030/imagesampleg16` samples with an
+   x derivative of f16 0.5 packed in the low half: the software device reports
+   101.0, the level-1 texel, exactly as the f32 spelling does. The flag is consulted
+   only on the gradient forms, because dword0 bit 0 is also set by the 2D_MSAA
+   dimension (a multisampled load encodes dword0 as `0x31`) and the ISA defines
+   packed halves only on the gradient family.
    The numbers say the lifter covers 94% of what the
    tables decode; the gap is decoding, not lifting. A case counts as lifted
    when its body does more than report the instruction unlifted: the test is

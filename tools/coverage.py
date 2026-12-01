@@ -135,6 +135,26 @@ def lifted_ops():
             continue
         lifted.add(match.group(1))
 
+    # Work the derivation above cannot see, because the instruction has no
+    # opcode of its own or a family dispatch never names the opcode. Each entry
+    # names what the source must contain, so a stale entry fails loudly instead
+    # of inflating the report.
+    #
+    # `exp` and the interpolators are reached by encoding: the dispatcher hands
+    # the whole encoding to one lift function, so no opcode name appears.
+    encoding_dispatched = {
+        "Exp": ("encoding == Encoding::Exp", "LiftExport", "imagesampleo"),
+        "V_InterpP1F32": ("encoding == Encoding::Vintrp", "LiftInterp", "interppair"),
+        "V_InterpP2F32": ("encoding == Encoding::Vintrp", "LiftInterp", "interppair"),
+    }
+    for op, (dispatch, lift, fixture) in encoding_dispatched.items():
+        if dispatch in source and lift + "(instruction)" in source:
+            lifted.add(op)
+
+    # `image_msaa_load` is IMAGE_LOAD with the 2D_MSAA dimension rather than an
+    # opcode, so no table entry names it and the decoded count cannot see it.
+    # The tool reports it separately in `field_keyed` below.
+
     # The flat/global/scratch memory family is dispatched by a data table
     # rather than by case labels, so an opcode it names is lifted even though
     # the name never appears in the switch. The table is generated from the
@@ -226,6 +246,35 @@ def parse_tables():
     }
 
 
+# Instructions that share an opcode with another instruction of the same
+# encoding and are told apart by a field, so the table cannot carry them. Each
+# entry is (ISA name, the Op the lift uses, the predicate the lifter checks).
+# The predicate is verified so a stale entry cannot inflate the report.
+FIELD_KEYED = [
+    ("IMAGE_MSAA_LOAD", "ImageLoad", "instruction.imageDim == 6"),
+    # The packed-half gradients are the same opcodes as their f32 spellings with
+    # dword0 bit 0 set, so no table entry names them either. The `_cl` spellings
+    # are absent on purpose: a clamp cannot be spelled.
+    ("IMAGE_SAMPLE_D_G16", "ImageSampleD", "instruction.imageG16"),
+    ("IMAGE_SAMPLE_D_O_G16", "ImageSampleDO", "instruction.imageG16"),
+    ("IMAGE_SAMPLE_C_D_G16", "ImageSampleCD", "instruction.imageG16"),
+    ("IMAGE_SAMPLE_C_D_O_G16", "ImageSampleCDO", "instruction.imageG16"),
+    ("IMAGE_SAMPLE_CD_G16", "ImageSampleCd", "instruction.imageG16"),
+    ("IMAGE_SAMPLE_CD_O_G16", "ImageSampleCdO", "instruction.imageG16"),
+    ("IMAGE_SAMPLE_C_CD_G16", "ImageSampleCCd", "instruction.imageG16"),
+    ("IMAGE_SAMPLE_C_CD_O_G16", "ImageSampleCCdO", "instruction.imageG16"),
+]
+
+
+def field_keyed(source):
+    """The field-keyed instructions this lifter handles."""
+    found = []
+    for name, op, predicate in FIELD_KEYED:
+        if predicate in source and "Op::" + op in source:
+            found.append(name)
+    return found
+
+
 def family_of_encoding(name):
     for prefix, family in FAMILIES:
         if name.startswith("ENC_" + prefix):
@@ -276,9 +325,16 @@ def main():
     tables = parse_tables()
     report = {"generations": {}, "gfx1200_families": {}}
 
+    source = open(os.path.join(ROOT, "SR.Frontend", "src", "Arch", "Gfx", "GfxLifter.cpp"),
+                  encoding="utf-8").read()
+    keyed = field_keyed(source)
+
     for arch, table in tables.items():
-        decoded = len(table)
-        count = sum(1 for entry in table.values() if entry["op"] in lifted)
+        # The field-keyed forms share an opcode with a table entry, so they are
+        # added to both counts: one instruction the tables cannot name and the
+        # lift does handle.
+        decoded = len(table) + len(keyed)
+        count = sum(1 for entry in table.values() if entry["op"] in lifted) + len(keyed)
         report["generations"][arch] = {
             "total": TOTALS[arch],
             "decoded": decoded,

@@ -6120,6 +6120,11 @@ Result<DecodedInstruction> Decode(std::span<const std::uint32_t> words, Arch arc
         instruction.imageDim = static_cast<std::uint8_t>(Extract(word0, 3, 3));
         instruction.imageSrsrc = Extract(wide, 48, 5) * 4;
         instruction.imageSsamp = Extract(wide, 53, 5) * 4;
+        // The packed-half gradient is a modifier bit, not an opcode: measured by
+        // assembling image_sample_d and image_sample_d_g16 with the same vdata
+        // and vaddr, where dword0 differs only in bit 0. The bit also shortens
+        // the address block by two dwords, because two components share one.
+        instruction.imageG16 = Extract(word0, 0, 1) != 0;
     }
 
     if (encoding == Encoding::Mubuf || encoding == Encoding::Mtbuf)

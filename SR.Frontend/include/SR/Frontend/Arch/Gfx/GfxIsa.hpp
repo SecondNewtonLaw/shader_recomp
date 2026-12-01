@@ -1410,6 +1410,10 @@ struct DecodedInstruction
     std::uint8_t imageDim = 0;
     bool imageUnorm = false;
     bool imageGlc = false;
+    // dword0 bit 0: the packed-half gradient modifier. `image_sample_d_g16` and
+    // its siblings encode the same opcode as their f32 spelling and differ only
+    // here, measured with the assembler at a fixed vdata and vaddr.
+    bool imageG16 = false;
 
     // EXP: enabled channels, export target, and the compressed (16-bit) form.
     std::uint8_t exportEnabled = 0;
