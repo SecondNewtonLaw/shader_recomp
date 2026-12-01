@@ -15,6 +15,23 @@ namespace SR::Backend::DXIL {
 // in a DXBC container.
 [[nodiscard]] Result<std::string> LowerToText(const IL::Module& module);
 
+// The D3D12 side of a console retarget. A console shader writes through raw GPU
+// virtual addresses, which no dx.op store can address; the layer tracks those
+// ranges and appends two root parameters to the PSO - a root SRV table of 16-byte
+// entries (base VA, size, UAV slot) and a UAV descriptor table - at indices after
+// the title's own parameters. The store rewrite reads the first to find the range
+// covering the address and the second to get the handle for its UAV slot.
+struct VaBinding
+{
+    // The root SRV index of the range table, whose entries are
+    // { u64 baseVa; u32 sizeBytes; u32 uavSlot; }.
+    std::uint32_t tableRootIndex = 0;
+    std::uint32_t tableCapacity = 0;
+    // The root UAV descriptor table index, indexed by an entry's uavSlot.
+    std::uint32_t uavRangeRootIndex = 0;
+    std::uint32_t uavCapacity = 0;
+};
+
 struct ContainerOptions
 {
     // The entry point the container names, which has to be the PSO's entry name.
@@ -23,6 +40,9 @@ struct ContainerOptions
     // lowest model that can hold them; this states the one to emit.
     std::uint32_t shaderModel = 60;
     bool compute = true;
+    // The VA-to-handle table a console retarget's stores are rewritten against.
+    // Capacity 0 means the layer supplies none, and a console store is refused.
+    VaBinding vaBinding;
 };
 
 // Lower a module and wrap it in the DXBC container D3D12 takes as

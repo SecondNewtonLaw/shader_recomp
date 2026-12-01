@@ -146,12 +146,26 @@ Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8
         if (!isConsoleStore)
             continue;
 
-        return std::unexpected(Diagnostic::Error(
-            "SR-DXIL-032",
+        // The rewrite itself needs the module rewriter - value numbering, def-use
+        // and re-emission - which does not exist yet, so the refusal states the
+        // contract the layer supplies and what would be done with it. Naming the
+        // indices is deliberate: it shows the table the pass would read is in the
+        // caller's hands, and it is what a diagnostic needs to be actionable.
+        const bool hasTable = options.vaBinding.tableCapacity != 0 && options.vaBinding.uavCapacity != 0;
+        std::string message =
             "console global store needs a VA binding map: the module calls '" + function.name +
-                "', whose i64 operand is a raw GPU virtual address read through the resource handle, and no "
-                "dx.op store can address one",
-            0));
+            "', whose i64 operand is a raw GPU virtual address read through the resource handle, and no "
+            "dx.op store can address one";
+        if (hasTable)
+        {
+            message += "; the layer supplied the table (SRV root " +
+                       std::to_string(options.vaBinding.tableRootIndex) + ", " +
+                       std::to_string(options.vaBinding.tableCapacity) + " entries; UAV root " +
+                       std::to_string(options.vaBinding.uavRangeRootIndex) + ", " +
+                       std::to_string(options.vaBinding.uavCapacity) +
+                       " descriptors), but rewriting the store needs the module rewriter";
+        }
+        return std::unexpected(Diagnostic::Error("SR-DXIL-032", std::move(message), 0));
     }
     const auto retargeted = TranscodeModule(bitcode, TranscodeOptions{});
     if (!retargeted)
@@ -185,7 +199,6 @@ Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8
     programPart[7] = static_cast<std::uint8_t>((words >> 24) & 0xFF);
     kept.emplace_back("DXIL", std::move(programPart));
 
-    (void)options; // the module states its own entry point and shader model
     return SignContainer(AssembleParts(kept));
 }
 
