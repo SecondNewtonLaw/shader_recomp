@@ -322,6 +322,9 @@ public:
     // Whether the module does double-precision arithmetic, which the validator
     // derives from the module and requires the flags and the feature part to state.
     bool usesFloat64 = false;
+    // Whether the module uses wave operations, which the validator derives from the
+    // module and requires the flags and the feature part to state.
+    bool usesWaveOps = false;
 };
 
 [[nodiscard]] std::string_view TypeName(TypeId type);

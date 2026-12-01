@@ -45,6 +45,8 @@ constexpr unsigned kLinkageInternal = 3;
 constexpr std::uint64_t kFlagInt64Ops = 0x100000ull;
 // kEnableDoublePrecision (DxilConstants.h, bit 2).
 constexpr std::uint64_t kFlagDoublePrecision = 0x4ull;
+// m_bWaveOps (bit 19 of the raw flag word).
+constexpr std::uint64_t kFlagWaveOps = 0x80000ull;
 
 
 // ------------------------------------------------------------------ block ids
@@ -435,7 +437,8 @@ private:
 
         m_flags = (m_program.testBuffer ? kFlagRawAndStructuredBuffers : 0ull) |
                   (m_program.usesInt64 ? kFlagInt64Ops : 0ull) |
-                  (m_program.usesFloat64 ? kFlagDoublePrecision : 0ull);
+                  (m_program.usesFloat64 ? kFlagDoublePrecision : 0ull) |
+                  (m_program.usesWaveOps ? kFlagWaveOps : 0ull);
 
         if (m_flags != 0)
             AddConstant(Value::ConstantInt(m_flags, TypeId::I64));

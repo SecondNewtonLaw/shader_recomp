@@ -260,6 +260,8 @@ std::vector<std::uint8_t> BuildFeatureInfo(const Program& program)
         features |= 0x8000ull; // ShaderFeatureInfo_Int64Ops
     if (program.usesFloat64)
         features |= 0x1ull; // ShaderFeatureInfo_Doubles
+    if (program.usesWaveOps)
+        features |= 0x4000ull; // ShaderFeatureInfo_WaveOps
 
     std::vector<std::uint8_t> body;
     Append32(body, static_cast<std::uint32_t>(features & 0xFFFFFFFFu));

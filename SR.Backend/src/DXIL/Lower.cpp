@@ -19,6 +19,13 @@ constexpr std::uint32_t kCreateHandleOpcode = 57;
 constexpr std::uint32_t kBufferStoreOpcode = 69;
 constexpr std::uint32_t kBufferLoadOpcode = 68;
 constexpr std::uint32_t kCountBitsOpcode = 31;
+constexpr std::uint32_t kBarrierOpcode = 80;
+constexpr std::uint32_t kWaveReadLaneFirstOpcode = 118;
+// BarrierMode (DxilConstants.h): the modes are flags, and a group-wide barrier is a
+// fence plus the thread-group sync.
+constexpr std::uint32_t kBarrierSyncThreadGroup = 0x1;
+constexpr std::uint32_t kBarrierUavFenceGlobal = 0x2;
+constexpr std::uint32_t kBarrierTgsmFence = 0x8;
 constexpr std::uint8_t kResourceClassUav = 1;
 
 Diagnostic MakeError(std::string code, std::string message, std::uint32_t offset)
@@ -522,6 +529,47 @@ private:
                 }
 
                 Push(instruction, Instructions::Load(TypeId::I32, address));
+                return {};
+            }
+
+            if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::Barrier))
+            {
+                // dx.op.barrier takes a flag word, not a scope: a group-wide barrier
+                // is TGSMFence plus SyncThreadGroup, and a device-scoped one adds the
+                // global UAV fence instead. A counted barrier (a subset of the group)
+                // has no dx.op form, so it stays refused rather than silently widened
+                // to the whole group.
+                const auto* payload = std::get_if<IL::BarrierPayload>(&m_module.payloads.Get(instruction.payload));
+                if (payload == nullptr)
+                    return std::unexpected(MakeError("SR-DXIL-008", "barrier payload is missing", 0));
+                if (payload->count != 0)
+                    return std::unexpected(MakeError(
+                        "SR-DXIL-007", "intrinsic is not modelled: a barrier over part of the group", 0));
+
+                std::uint32_t mode = kBarrierSyncThreadGroup;
+                mode |= payload->scope == IL::MemoryScope::Device ? kBarrierUavFenceGlobal : kBarrierTgsmFence;
+
+                PushRaw(instruction, Instructions::Call(
+                                          "dx.op.barrier", TypeId::Void,
+                                          Value::ConstantInt(kBarrierOpcode, TypeId::I32),
+                                          Value::ConstantInt(mode, TypeId::I32)));
+                return {};
+            }
+
+            if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::WaveBroadcastFirst))
+            {
+                // dx.op.waveReadLaneFirst.i32 returns lane 0's value to every lane.
+                if (instruction.operands.empty())
+                    return std::unexpected(MakeError("SR-DXIL-007", "wave.broadcast-first needs a value", 0));
+
+                const auto value = Operand(function, instruction.operands[0]);
+                if (!value)
+                    return std::unexpected(value.error());
+
+                m_program.usesWaveOps = true;
+                Push(instruction, Instructions::Call(
+                                      "dx.op.waveReadLaneFirst.i32", TypeId::I32,
+                                      Value::ConstantInt(kWaveReadLaneFirstOpcode, TypeId::I32), *value));
                 return {};
             }
 
