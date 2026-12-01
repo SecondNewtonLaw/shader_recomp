@@ -100,6 +100,26 @@ else {
     }
 }
 
+# A fragment stage whose MRT export is compressed (two f16 per register) must
+# still produce the colour it packed: (1, 0, 0, 1) is red.
+$compressed = Translate "comprexp" "fragment" @()
+$packedOutput = & $draw $vertex $compressed --clear 000000 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL fragment+compr: the draw did not run: $($packedOutput | Select-Object -First 1)"
+    $failures++
+}
+else {
+    $packedText = ($packedOutput | Out-String)
+    $centre = [regex]::Match($packedText, "centre rgba: (.*)")
+    if (-not $centre.Success -or $centre.Groups[1].Value.Trim() -ne "255 0 0 255") {
+        Write-Host "FAIL fragment+compr: expected centre 255 0 0 255, got '$($centre.Groups[1].Value)'"
+        $failures++
+    }
+    else {
+        Write-Host "PASS fragment+compr: the packed export unpacked to red"
+    }
+}
+
 # The geometry stage cannot be checked here: a device without it ignores the
 # pipeline, so the tool refuses and the result is a skip with a reason.
 $geometry = Translate "geometry" "geometry" @("--gs-vertices", "3")

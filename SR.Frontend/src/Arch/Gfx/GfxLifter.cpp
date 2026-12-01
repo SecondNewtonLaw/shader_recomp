@@ -11758,9 +11758,6 @@ private:
     // output, a position component or a parameter.
     [[nodiscard]] Result<void> LiftExport(const DecodedInstruction& instruction)
     {
-        if (instruction.exportCompressed)
-            return std::unexpected(LiftError("SR-GFX-LIFT-041", "16-bit packed exports are not modeled", instruction.pc));
-
         const std::uint32_t target = instruction.exportTarget;
         const IL::TypeId f32 = m_module.types.F32();
         const IL::TypeId vec4 = m_module.types.Vector(f32, 4);
@@ -11847,16 +11844,41 @@ private:
                                                  instruction.pc));
             }
 
-            const auto value = ReadFloat(instruction.operands[channel], instruction.pc);
-            if (!value)
-                return std::unexpected(value.error());
+            // A compressed export packs two f16 per register, and the encoding
+            // settles the pairing: source byte 0 holds the register for channels 0
+            // and 1, byte 1 the register for channels 2 and 3 (measured by
+            // assembling `exp mrt0 v0, v1, v2, v3 compr`, which encodes v0 in byte
+            // 0 and v2 in byte 1 - operands 1 and 3 are ignored). So channel i is
+            // half i%2 of operand i/2, widened with the same f16 conversion the
+            // packed-half gradients use.
+            IL::ValueId value = IL::InvalidValue;
+            if (instruction.exportCompressed)
+            {
+                const auto raw = ReadBits(instruction.operands[channel / 2u], instruction.pc);
+                if (!raw)
+                    return std::unexpected(raw.error());
+                IL::ValueId half = *raw;
+                if ((channel & 1u) != 0u)
+                {
+                    half = Bin(instruction, IL::BinaryOp::LShr, half, m_builder.ConstantU32(16));
+                }
+                half = Bin(instruction, IL::BinaryOp::And, half, m_builder.ConstantU32(0xFFFFu));
+                value = Bitcast(f32, WidenHalf(instruction, half));
+            }
+            else
+            {
+                const auto read = ReadFloat(instruction.operands[channel], instruction.pc);
+                if (!read)
+                    return std::unexpected(read.error());
+                value = *read;
+            }
 
             (void)EnsureSignature(space, builtin, location, type);
             const IL::PayloadId payload =
                 StageIoPayload(space, builtin, location, component, IL::Interpolation::None);
             m_builder.EmitVoid(IL::Op::Intrinsic,
                                static_cast<std::uint16_t>(IL::IntrinsicId::StageOutput),
-                               {*value},
+                               {value},
                                {},
                                payload,
                                instruction.pc,

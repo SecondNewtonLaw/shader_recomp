@@ -154,6 +154,7 @@ foreach ($case in $cases) {
         "fmalegacy" = @("--test-abi")
         "madak" = @("--test-abi")
         "execmask" = @("--test-abi")
+        "comprexp" = @("--test-abi")
         "memrealtime" = @("--test-abi")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")
