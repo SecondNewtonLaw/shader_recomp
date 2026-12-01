@@ -149,6 +149,7 @@ foreach ($case in $cases) {
         "sdwa" = @("--test-abi")
         "perms" = @("--test-abi")
         "andn2" = @("--test-abi")
+        "med3" = @("--test-abi")
         "memrealtime" = @("--test-abi")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")

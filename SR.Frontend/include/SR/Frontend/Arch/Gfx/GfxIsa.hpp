@@ -244,6 +244,7 @@ enum class Op : std::uint16_t
     V_MulHiU32,
     V_Min3I32,
     V_Min3U32,
+    V_Med3F32,
     V_Med3I32,
     V_Med3U32,
     V_Max3I32,

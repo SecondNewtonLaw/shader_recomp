@@ -307,6 +307,9 @@ constexpr std::array kGfx10 = {
          {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 339, Op::V_Min3U32, "v_min3_u32",
          {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
+    // VOP3 343 on this generation: the floating-point median.
+    Make(Encoding::Vop3, 343, Op::V_Med3F32, "v_med3_f32",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 344, Op::V_Med3I32, "v_med3_i32",
          {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 345, Op::V_Med3U32, "v_med3_u32",
@@ -4840,6 +4843,8 @@ std::string_view ToString(Op op) noexcept
         return "v_min3_i32";
     case Op::V_Min3U32:
         return "v_min3_u32";
+    case Op::V_Med3F32:
+        return "v_med3_f32";
     case Op::V_Med3I32:
         return "v_med3_i32";
     case Op::V_Med3U32:

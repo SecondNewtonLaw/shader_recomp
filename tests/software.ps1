@@ -88,6 +88,7 @@ $options = @{
     "sdwa" = @()
     "perms" = @()
     "andn2" = @()
+    "med3" = @()
     "memrealtime" = @()
     "imageloadby" = @("--user-data-push", "4")
     "imagestoreby" = @("--user-data-push", "4")

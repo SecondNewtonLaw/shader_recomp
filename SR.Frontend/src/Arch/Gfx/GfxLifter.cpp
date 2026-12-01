@@ -7297,6 +7297,43 @@ private:
         return DsWriteDest(instruction, value);
     }
 
+    // v_med3_f32: the median of three floats as max(min(a, b), min(max(a, b), c)).
+    // SPIR-V's FMin/FMax return the non-NaN operand, so a NaN input is dropped
+    // rather than propagated; the hardware's ordering for a NaN operand is not
+    // measured here, and the fixture covers finite values only. That difference is
+    // stated rather than hidden.
+    [[nodiscard]] Result<void> LiftMed3F32(const DecodedInstruction& instruction)
+    {
+        const auto a = ReadFloatSource(instruction, 1);
+        if (!a)
+            return std::unexpected(a.error());
+        const auto b = ReadFloatSource(instruction, 2);
+        if (!b)
+            return std::unexpected(b.error());
+        const auto c = ReadFloatSource(instruction, 3);
+        if (!c)
+            return std::unexpected(c.error());
+
+        const auto binary = [&](IL::BinaryOp op, IL::ValueId left, IL::ValueId right) {
+            return m_builder.Emit(m_module.types.F32(),
+                                  IL::Op::Binary,
+                                  static_cast<std::uint16_t>(op),
+                                  {left, right},
+                                  {},
+                                  IL::NoPayload,
+                                  instruction.pc,
+                                  static_cast<std::uint16_t>(instruction.op),
+                                  false);
+        };
+
+        const IL::ValueId low = binary(IL::BinaryOp::FMin, *a, *b);
+        const IL::ValueId high = binary(IL::BinaryOp::FMax, *a, *b);
+        const IL::ValueId capped = binary(IL::BinaryOp::FMin, high, *c);
+        const IL::ValueId result = binary(IL::BinaryOp::FMax, low, capped);
+        // The destination slot holds bits, like every other vector result.
+        return WriteDest(instruction.operands[0], Bitcast(m_module.types.U32(), result), instruction.pc);
+    }
+
     // v_perm_b32: each byte of the destination picks a byte of {src0, src1} - src1
     // holds bytes 0..3, src0 bytes 4..7 - through one selector byte, with the
     // pad/sign selectors the ISA defines: 8..11 replicate the sign of bytes 1, 3, 5
@@ -12120,6 +12157,8 @@ private:
             return LiftIntegerTernary(instruction, IntegerTernary::Min3Signed);
         case Op::V_Min3U32:
             return LiftIntegerTernary(instruction, IntegerTernary::Min3Unsigned);
+        case Op::V_Med3F32:
+            return LiftMed3F32(instruction);
         case Op::V_Med3I32:
             return LiftIntegerTernary(instruction, IntegerTernary::Med3Signed);
         case Op::V_Med3U32:
