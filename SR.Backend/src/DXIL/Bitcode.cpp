@@ -43,6 +43,8 @@ constexpr unsigned kGroupsharedSpace = 3;
 // declaration rather than storage the module owns.
 constexpr unsigned kLinkageInternal = 3;
 constexpr std::uint64_t kFlagInt64Ops = 0x100000ull;
+// kEnableDoublePrecision (DxilConstants.h, bit 2).
+constexpr std::uint64_t kFlagDoublePrecision = 0x4ull;
 
 
 // ------------------------------------------------------------------ block ids
@@ -432,7 +434,8 @@ private:
         AddConstant(Value::ConstantInt(mdValidatorMinor, TypeId::I32));
 
         m_flags = (m_program.testBuffer ? kFlagRawAndStructuredBuffers : 0ull) |
-                  (m_program.usesInt64 ? kFlagInt64Ops : 0ull);
+                  (m_program.usesInt64 ? kFlagInt64Ops : 0ull) |
+                  (m_program.usesFloat64 ? kFlagDoublePrecision : 0ull);
 
         if (m_flags != 0)
             AddConstant(Value::ConstantInt(m_flags, TypeId::I64));
@@ -487,6 +490,25 @@ private:
                 m_globalInit = constant.valueId;
         }
         m_instructionBase = next;
+
+        // The type block states how many types it holds, and the writer resolves
+        // types lazily, so every type the module will name has to exist before that
+        // count is written. A float reached only by a bitcast was added while the
+        // instructions were being emitted, which put its id past the count: the
+        // reader answered "Invalid record" for the cast that named it.
+        for (const auto& function : m_program.functions)
+        {
+            for (const Block& block : function->blocks)
+            {
+                for (const Instruction& instruction : block.instructions)
+                {
+                    const InstructionData& data = instruction.Data();
+                    (void)TypeIndexOf(data.resultType);
+                    for (const Value& operand : data.operands)
+                        (void)TypeIndexOf(operand);
+                }
+            }
+        }
 
         BuildMetadata();
     }

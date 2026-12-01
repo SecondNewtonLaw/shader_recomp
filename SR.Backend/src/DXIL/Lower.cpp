@@ -223,6 +223,7 @@ public:
         // The validator derives the shader's flags from the module, so the module
         // has to state the ones it actually used.
         m_program.usesInt64 = UsesInt64(m_program);
+        m_program.usesFloat64 = UsesFloat64(m_program);
 
         return std::move(m_program);
     }
@@ -245,6 +246,31 @@ private:
                     for (const Value& operand : data.operands)
                     {
                         if (operand.type == TypeId::I64 || operand.pointee == TypeId::I64)
+                            return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // A module does double-precision arithmetic when any value it builds or moves
+    // is f64: that is what sets m_bEnableDoublePrecision, and with it the
+    // ShaderFeatureInfo_Doubles bit the feature part must carry.
+    static bool UsesFloat64(const Program& program)
+    {
+        for (const auto& function : program.functions)
+        {
+            for (const Block& block : function->blocks)
+            {
+                for (const Instruction& instruction : block.instructions)
+                {
+                    const InstructionData& data = instruction.Data();
+                    if (data.resultType == TypeId::F64)
+                        return true;
+                    for (const Value& operand : data.operands)
+                    {
+                        if (operand.type == TypeId::F64 || operand.pointee == TypeId::F64)
                             return true;
                     }
                 }
@@ -296,7 +322,16 @@ private:
             const auto right = Operand(function, instruction.operands[1]);
             if (!right)
                 return std::unexpected(right.error());
-            Push(instruction, Instructions::Create(*id, *left, *right));
+            Value leftValue = *left;
+            Value rightValue = *right;
+            if (left->type != right->type)
+            {
+                if (left->type == TypeId::I1)
+                    leftValue = Widen(*left, right->type);
+                else if (right->type == TypeId::I1)
+                    rightValue = Widen(*right, left->type);
+            }
+            Push(instruction, Instructions::Create(*id, leftValue, rightValue));
             return {};
         }
         case IL::Op::Unary:
@@ -699,6 +734,23 @@ private:
     {
         (void)instruction;
         m_function->blocks[m_block].instructions.push_back(emitted);
+    }
+
+    // The IL carries a mask in a 32-bit register, so an operation that mixes one
+    // with an i32 operand widens it. LLVM refuses the mixed form and the bitcode
+    // reader only says "Invalid record" when a binary operand's type does not match
+    // the other one, which is how a plain `and` of a mask and an integer surfaced.
+    Value Widen(const Value& value, TypeId type)
+    {
+        if (value.type == type || type == TypeId::Void)
+            return value;
+        if (type == TypeId::I32 && value.type == TypeId::I1)
+        {
+            const auto widened = Instructions::Convert(InstructionId::ZExt, TypeId::I32, value);
+            m_function->blocks[m_block].instructions.push_back(widened);
+            return widened;
+        }
+        return value;
     }
 
     void Push(const IL::Instruction& instruction, const Instruction& emitted)

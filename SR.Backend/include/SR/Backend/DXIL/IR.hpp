@@ -319,6 +319,9 @@ public:
     // Whether the module does 64-bit integer arithmetic, which the validator
     // derives from the module and requires the flags and the feature part to state.
     bool usesInt64 = false;
+    // Whether the module does double-precision arithmetic, which the validator
+    // derives from the module and requires the flags and the feature part to state.
+    bool usesFloat64 = false;
 };
 
 [[nodiscard]] std::string_view TypeName(TypeId type);
