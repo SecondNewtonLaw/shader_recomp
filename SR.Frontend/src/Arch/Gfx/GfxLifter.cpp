@@ -188,7 +188,12 @@ private:
             program.byPc.emplace(pc, program.items.size());
             program.items.push_back(*instruction);
 
-            if (instruction->op == Op::S_Endpgm)
+            // s_endpgm is a terminator, not the end of the stream: a shader can
+            // end early on one path and continue at a later pc that a branch
+            // targets (the pack's pixel shaders do exactly that, with an epilogue
+            // after the first s_endpgm). The stream ends at s_code_end or at the
+            // end of the code span.
+            if (instruction->op == Op::S_CodeEnd)
                 break;
 
             index += instruction->wordCount;
