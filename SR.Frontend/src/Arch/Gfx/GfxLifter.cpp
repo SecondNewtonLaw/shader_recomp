@@ -337,8 +337,38 @@ private:
         return m_builder.Load(m_module.types.U32(), Slot(m_sgprSlots, index, IL::RegisterClass::Sgpr), pc, true);
     }
 
+    [[nodiscard]] static std::string_view SpecialSgprName(std::uint32_t index)
+    {
+        switch (index)
+        {
+        case 106:
+            return "VCC";
+        case 124:
+            return "M0";
+        case 126:
+            return "EXEC";
+        case 127:
+            return "EXEC_HI";
+        default:
+            return "special register";
+        }
+    }
+
     [[nodiscard]] Result<IL::ValueId> ReadSgpr64(std::uint32_t index, std::uint32_t pc)
     {
+        // A 64-bit source above the last allocatable SGPR is a special register -
+        // the pack reads EXEC this way in s_mov_b64 and in the and-not family. The
+        // model keeps EXEC and VCC as booleans for one invocation, not as 64-bit
+        // masks, so this is a wave-mask gap and not a range error; naming the
+        // register keeps the diagnostic honest.
+        if (index > kLastSgpr)
+        {
+            return std::unexpected(LiftError("SR-GFX-LIFT-099",
+                                             "64-bit special register " + std::string(SpecialSgprName(index))
+                                                 + " is not modelled (EXEC and VCC are a single lane's mask here)",
+                                             pc));
+        }
+
         if (index + 1 > kLastSgpr)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-040", "64-bit scalar operand is out of range", pc));
