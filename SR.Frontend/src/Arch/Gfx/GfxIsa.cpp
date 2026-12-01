@@ -276,6 +276,8 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Vop2, 1, Op::V_CndmaskB32, "v_cndmask_b32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
 
     Make(Encoding::Vop3, 259, Op::V_AddF32, "v_add_f32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
+    Make(Encoding::Vop3, 136, Op::V_CmpClassF32, "v_cmp_class_f32",
+         {OperandKind::Vcc, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 260, Op::V_SubF32, "v_sub_f32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 261, Op::V_SubrevF32, "v_subrev_f32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 265, Op::V_MulI32I24, "v_mul_i32_i24", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),

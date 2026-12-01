@@ -9461,6 +9461,8 @@ private:
         if (instruction.encoding == Encoding::Vop3)
         {
             const Operand* destination = FindOperand(instruction, OperandKind::Sdst);
+            if (destination != nullptr && destination->value == 106)
+                return WriteVcc(condition, instruction.pc);
             if (destination != nullptr)
             {
                 const IL::ValueId mask =

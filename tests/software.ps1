@@ -89,6 +89,7 @@ $options = @{
     "perms" = @()
     "andn2" = @()
     "med3" = @()
+    "classcmp" = @()
     "memrealtime" = @()
     "imageloadby" = @("--user-data-push", "4")
     "imagestoreby" = @("--user-data-push", "4")
