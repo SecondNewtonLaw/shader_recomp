@@ -37,6 +37,13 @@ constexpr std::uint32_t kUnaryRoundZ = 29;
 constexpr std::uint32_t kUnaryBfrev = 30;
 constexpr std::uint32_t kUnaryFirstbitLo = 32;
 constexpr std::uint32_t kUnaryFirstbitHi = 33;
+// The binary float/int group of dx.op.binary (DxilConstants.h).
+constexpr std::uint32_t kBinaryFMax = 35;
+constexpr std::uint32_t kBinaryFMin = 36;
+constexpr std::uint32_t kBinaryIMax = 37;
+constexpr std::uint32_t kBinaryIMin = 38;
+constexpr std::uint32_t kBinaryUMax = 39;
+constexpr std::uint32_t kBinaryUMin = 40;
 constexpr std::uint32_t kWaveReadLaneFirstOpcode = 118;
 constexpr std::uint32_t kWaveReadLaneAtOpcode = 117;
 // BarrierMode (DxilConstants.h): the modes are flags, and a group-wide barrier is a
@@ -338,8 +345,37 @@ private:
         {
         case IL::Op::Binary:
         {
-            const auto id = BinaryId(static_cast<IL::BinaryOp>(instruction.subop));
-            if (!id)
+            // The minima and maxima are dx.op.binary opcodes, not LLVM instructions:
+            // min/max have no IR form, and the opcode carries the comparison the
+            // hardware performs (FMin is "a if a < b, else b", which keeps the
+            // non-NaN operand rather than the fcmp/select pair would).
+            std::uint32_t comparison = 0;
+            switch (static_cast<IL::BinaryOp>(instruction.subop))
+            {
+            case IL::BinaryOp::FMin:
+                comparison = kBinaryFMin;
+                break;
+            case IL::BinaryOp::FMax:
+                comparison = kBinaryFMax;
+                break;
+            case IL::BinaryOp::SMin:
+                comparison = kBinaryIMin;
+                break;
+            case IL::BinaryOp::SMax:
+                comparison = kBinaryIMax;
+                break;
+            case IL::BinaryOp::UMin:
+                comparison = kBinaryUMin;
+                break;
+            case IL::BinaryOp::UMax:
+                comparison = kBinaryUMax;
+                break;
+            default:
+                break;
+            }
+
+            const auto id = comparison != 0 ? std::optional<InstructionId>() : BinaryId(static_cast<IL::BinaryOp>(instruction.subop));
+            if (comparison == 0 && !id)
                 return std::unexpected(MakeError("SR-DXIL-004", "binary operator is not modelled", 0));
             const auto left = Operand(function, instruction.operands[0]);
             if (!left)
@@ -356,6 +392,17 @@ private:
                 else if (right->type == TypeId::I1)
                     rightValue = Widen(*right, left->type);
             }
+
+            if (comparison != 0)
+            {
+                const bool floating = leftValue.type == TypeId::F32 || leftValue.type == TypeId::F64;
+                Push(instruction, Instructions::Call(floating ? "dx.op.binary.f32" : "dx.op.binary.i32",
+                                                     floating ? leftValue.type : TypeId::I32,
+                                                     Value::ConstantInt(comparison, TypeId::I32), leftValue,
+                                                     rightValue));
+                return {};
+            }
+
             Push(instruction, Instructions::Create(*id, leftValue, rightValue));
             return {};
         }
