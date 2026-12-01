@@ -202,6 +202,9 @@ private:
 // this one; the module's !dx.entryPoints states both.
 constexpr std::uint32_t kPsvRuntimeInfoSize = 36;
 constexpr std::uint32_t kPsvStageCompute = 5;
+constexpr std::uint32_t kPsvResourceBindInfoSize = 16;
+// PSVResourceType::UAVStructured.
+constexpr std::uint32_t kPsvUavStructured = 8;
 
 std::vector<std::uint8_t> BuildPsv0(const Program& program)
 {
@@ -209,7 +212,9 @@ std::vector<std::uint8_t> BuildPsv0(const Program& program)
 
     std::vector<std::uint8_t> body;
     Append32(body, kPsvRuntimeInfoSize);
-    Append32(body, 0); // ResourceBindInfoSize: no bindings are written yet
+    // PSVResourceBindInfo0 is four words; the one UAV the test ABI binds is a
+    // structured buffer at space 0, one element at register 0.
+    Append32(body, program.testBuffer ? kPsvResourceBindInfoSize : 0u);
     Append32(body, 0); // SignatureElementSize: compute has no signature
 
     // PSVRuntimeInfo0 for compute: the stage-specific union is eight bytes here,
@@ -228,11 +233,20 @@ std::vector<std::uint8_t> BuildPsv0(const Program& program)
     Append32(body, 0);
     Append32(body, 0);
 
-    // The record closes with one word the validator requires to be present. A
-    // string table would be rejected here: this revision has no field that names
-    // an entry point, so a table would be unused.
-    Append32(body, 0);
+    // The resource table: a count, then one entry per binding. UAVStructured is 8
+    // in PSVResourceType.
+    Append32(body, program.testBuffer ? 1u : 0u);
+    if (program.testBuffer)
+    {
+        Append32(body, kPsvUavStructured); // ResType
+        Append32(body, 0);                 // Space
+        Append32(body, 0);                 // LowerBound
+        Append32(body, 0);                 // UpperBound: one element
+    }
 
+    // The count is the record's last word: a module with no bindings ends there,
+    // and a string table would be rejected because this revision has no field that
+    // names an entry point.
     return body;
 }
 

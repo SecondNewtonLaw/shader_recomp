@@ -29,6 +29,11 @@ namespace {
 // grew with the third revision.
 constexpr std::uint32_t mdValidatorMinor = 9;
 
+// The shader flags a module with one structured UAV declares. dxc writes exactly
+// this for the same shape: kEnableRawAndStructuredBuffers, and nothing else
+// (DxilConstants.h), with SFI0 left empty.
+constexpr std::uint64_t kResourceShaderFlags = 0x10ull;
+
 
 // ------------------------------------------------------------------ block ids
 
@@ -383,6 +388,7 @@ private:
         if (m_program.testBuffer)
         {
             AddConstant(Value::ConstantInt(12, TypeId::I32)); // structured buffer
+            AddConstant(Value::ConstantInt(kResourceShaderFlags, TypeId::I64));
             // The metadata names the resource's element type as an `undef` of a
             // pointer to it, so that type has to exist in the table and so does a
             // constant carrying it.
@@ -605,12 +611,23 @@ private:
         }
         const unsigned mdThreads = AddNode(std::move(threads));
 
-        // The properties carry the thread group size. The usage flags a shader with
-        // resources must also declare (tag 0) are not written yet: the validator
-        // derives them from the module, and trial values made it crash rather than
-        // refuse, so they wait for the semantics to be read out of DXC instead of
-        // guessed.
-        const unsigned mdProperties = AddNode({Operand(mdFour), Operand(mdThreads)});
+        // A shader that binds a resource declares the usage flags the validator
+        // derives from the module, as tag 0 of the entry point properties. The bit
+        // that matters here is kEnableRawAndStructuredBuffers (0x10, DxilConstants.h)
+        // together with the flag the validator reported as 0x100000.
+        if (m_program.testBuffer)
+        {
+            const unsigned mdTag = AddValue(TypeId::I32, Value::ConstantInt(0, TypeId::I32));
+            const unsigned mdFlags = AddValue(TypeId::I64, Value::ConstantInt(kResourceShaderFlags, TypeId::I64));
+            const unsigned mdProperties =
+                AddNode({Operand(mdTag), Operand(mdFlags), Operand(mdFour), Operand(mdThreads)});
+            m_properties = mdProperties;
+        }
+        else
+        {
+            m_properties = AddNode({Operand(mdFour), Operand(mdThreads)});
+        }
+        const unsigned mdProperties = m_properties;
 
         // The entry point names the function itself, so its value id is the
         // definition's, and its type is the pointer to the function type.
@@ -1263,6 +1280,7 @@ private:
     std::vector<Metadata> m_metadata;
     std::vector<std::pair<std::string, std::vector<unsigned>>> m_namedMetadata;
     std::map<const InstructionData*, unsigned> m_instructionIds;
+    unsigned m_properties = 0;
     unsigned m_instructionBase = 0;
 };
 
