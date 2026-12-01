@@ -998,6 +998,9 @@ private:
 
     unsigned InstructionValueId(const Value& value)
     {
+        if (value.isGlobal)
+            // A module-level global is numbered by the module, not by the pool.
+            return value.globalIndex;
         if (!value.instruction)
             return ConstantId(value);
         const auto it = m_instructionIds.find(value.instruction.get());

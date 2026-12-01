@@ -109,6 +109,19 @@ public:
     [[nodiscard]] static Value Label(std::string name);
     [[nodiscard]] static Value Named(std::string name, TypeId type);
 
+    // A reference to the module-level global at `index`, whose storage the module
+    // declares in address space 3.
+    [[nodiscard]] static Value Global(std::string globalName, std::uint32_t index)
+    {
+        Value value;
+        value.type = TypeId::SharedSlot;
+        value.isGlobal = true;
+        value.globalIndex = index;
+        value.pointee = TypeId::I32;
+        value.name = std::move(globalName);
+        return value;
+    }
+
     TypeId type = TypeId::Void;
     bool isLabel = false;
     bool isUndef = false;
@@ -117,6 +130,10 @@ public:
     double floatValue = 0.0;
     TypeId pointee = TypeId::Void; // for TypeId::Ptr
     std::string name; // label or argument name
+    // A reference to a module-level global. The writer resolves it to the value id
+    // the global was given, which is what a GEP or a load names.
+    bool isGlobal = false;
+    std::uint32_t globalIndex = 0;
     std::shared_ptr<const InstructionData> instruction;
 };
 
