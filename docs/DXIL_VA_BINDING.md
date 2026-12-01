@@ -10,8 +10,8 @@ rather than guessed.
 
 | What | Where | Notes |
 |---|---|---|
-| Table | SRV, `space 15`, `t0` | one descriptor, format `R32_UINT`, 4096 entries |
-| UAVs | `space 15`, `u0 ... u4095` | one contiguous range, 4096 whole-buffer UAVs |
+| Table | SRV, `space 15`, `t0` | one descriptor in a table, typed `R32G32B32A32_UINT`, `NumElements` 4097 |
+| UAVs | `space 15`, `u0 ... u4095` | one contiguous range, raw buffers (`Format UNKNOWN`, stride 0) |
 | Root parameters | appended at `N` and `N+1` | `N` is the title's own parameter count; carried in `ContainerOptions`, never hardcoded |
 
 Handles are created with `createHandleFromBinding` (opcode 217, SM 6.6), not the
@@ -29,25 +29,29 @@ class 1 = UAV. The index is non-uniform for the UAV because it comes from the ta
 
 ## Table layout
 
+One element is one 16-byte `uint4`, so RGBA32_UINT makes an entry a single load:
+
 ```
-dword 0..3   header  { u32 count, u32 version = 1, u32 reserved0, u32 reserved1 }
-dword 4+4i   entry i { u32 baseVaLo, u32 baseVaHi, u32 sizeBytes, u32 uavSlot }
+element 0    header  { u32 count, u32 version = 1, u32 reserved0, u32 reserved1 }
+element 1+i  entry i { u32 baseVaLo, u32 baseVaHi, u32 sizeBytes, u32 uavSlot }
 ```
 
-Live entries are dense and sorted ascending by 64-bit `baseVa`; `[count, 4096)` are
-zero. Lookup: binary search the 64-bit key in `[0, count)`, accept iff
+4096 entries of 16 bytes is 64 KiB, and with the header element the buffer is 65,552
+bytes. Live entries are dense and sorted ascending by 64-bit `baseVa`; `[count, 4096)`
+are zero. Lookup: binary search the 64-bit key in `[0, count)`, accept iff
 `sizeBytes != 0 && (va - baseVa) < sizeBytes`. Twelve steps at 4096.
 
 ## Store rewrite
 
 ```llvm
-%entry = call %dx.types.ResRet.i32 @dx.op.bufferLoad.i32(i32 68, %dx.types.Handle %hTable, i32 %element, i32 undef)
-%lo    = extractvalue %dx.types.ResRet.i32 %entry, 0
+%v  = call %dx.types.ResRet.i32 @dx.op.bufferLoad.i32(i32 68, %dx.types.Handle %hTable, i32 (1 + i), i32 0)
+%lo = extractvalue %dx.types.ResRet.i32 %v, 0     ; and 1, 2, 3 for baseVaHi, size, slot
 ```
 
 Both `bufferLoad.i32` (68) and `rawBufferLoad.i32` (139) return
-`%dx.types.ResRet.i32 = type { i32, i32, i32, i32, i32 }`, which is why the pass needs
-`extractvalue` either way; the typed form was chosen for element addressing.
+`%dx.types.ResRet.i32 = type { i32, i32, i32, i32, i32 }` — five fields, the last being
+the status. The typed form was chosen for element addressing: one load per entry, no
+byte arithmetic.
 
 `va` is 4-byte aligned, so the byte offset is `(u32)(va - baseVa)` and the x4 form
 writes four contiguous dwords at `+0/+4/+8/+12`. The store itself is
@@ -66,6 +70,27 @@ the call. What exists is the rewriter the pass needs: `Rewrite.cpp` reads every
 record, re-emits them, and inserts instructions with the value numbering shifted
 (`--rewrite`, `--insert-probe`), both verified by `dxil.dll`.
 
-The next pieces, in order: named-struct and `extractvalue` support (the IR has the
-types `dx.types.fouri32` and `dx.types.ResRet.i32` sketched), the search, then the
-block split for the miss path.
+The next pieces, in order: named-struct and `extractvalue` support, the search, then
+the block split for the miss path.
+
+## The aggregate path is stuck on a validator cast failure
+
+Emitting an `extractvalue` makes `dxil.dll` throw instead of refusing, and the kit's own
+`dxc -dumpbin` on the same container reproduces it as
+`Internal Compiler Error - Cast of incompatible type`. What has been ruled out:
+
+- the call on its own is fine: without the `extractvalue` the module parses and is
+  refused politely with a type mismatch;
+- the callee is declared as `%dx.types.fouri32 (i32, i1)` and the extractvalue record is
+  `[operand, 0]`, which is the format's shape;
+- the operand resolves to the call result under the numbering, not off by one;
+- `%dx.types.fouri32` is a four-field named struct, defined before the function body and
+  counted in `NUMENTRY`;
+- the metadata block matches a signing module's record-for-record (37 records);
+- dxc's own module with the same construct round-trips through the rewriter and signs,
+  so the container and the rewriter are not the cause.
+
+The reference modules are `ballot.ll`/`ballot.dxil` and `probe.ll` from the layer's
+fixture directory (`F:\Temp\va_fixture`). The next experiment is to insert an
+`extractvalue` into `ballot.dxil` through the rewriter: if that signs, the encoding is
+right and the fault is in the emitter; if it also throws, the encoding is wrong.
