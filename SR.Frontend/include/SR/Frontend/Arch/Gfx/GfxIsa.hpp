@@ -978,6 +978,9 @@ enum class Op : std::uint16_t
     S_Sethalt,
     S_Sleep,
     S_Clause,
+    // SOPP 32 on RDNA2 (SOPP 48 is s_endpgm, 2 is s_branch). A cache hint with a
+    // single simm16; it changes nothing a shader computes.
+    S_InstPrefetch,
     S_DelayAlu,
     S_WaitAlu,
     S_Waitcnt,

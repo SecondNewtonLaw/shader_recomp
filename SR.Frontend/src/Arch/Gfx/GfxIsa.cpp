@@ -181,6 +181,9 @@ constexpr std::array kGfx10 = {
     Make(Encoding::SopP, 27, Op::S_EndpgmSaved, "s_endpgm_saved", {}),
     Make(Encoding::SopP, 31, Op::S_CodeEnd, "s_code_end", {}),
     Make(Encoding::SopP, 33, Op::S_Clause, "s_clause", {OperandKind::Simm16}),
+    // Title content starts with this: it controls how far ahead the hardware
+    // prefetches instructions, and has no dataflow.
+    Make(Encoding::SopP, 32, Op::S_InstPrefetch, "s_inst_prefetch", {OperandKind::Simm16}),
     Make(Encoding::SopP, 36, Op::S_RoundMode, "s_round_mode", {OperandKind::Simm16}),
     Make(Encoding::SopP, 37, Op::S_DenormMode, "s_denorm_mode", {OperandKind::Simm16}),
     Make(Encoding::SopP, 40, Op::S_TtracedataImm, "s_ttracedata_imm", {OperandKind::Simm16}),
@@ -313,6 +316,11 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Vop3, 895, Op::V_AddNcU32, "v_add_nc_i32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 886, Op::V_SubNcU32, "v_sub_nc_i32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 264, Op::V_MulF32, "v_mul_f32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
+    // The legacy multiply has a VOP3 spelling of its own (263), which title
+    // content uses with an output modifier: the operand table already carries it
+    // for VOP2 (7), and the VOP3 form differs only in where the operands live.
+    Make(Encoding::Vop3, 263, Op::V_MulLegacyF32, "v_mul_legacy_f32",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 331, Op::V_FmaF32, "v_fma_f32",
          {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 283, Op::V_AndB32, "v_and_b32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
@@ -4572,6 +4580,8 @@ std::string_view ToString(Op op) noexcept
         return "s_sleep";
     case Op::S_Clause:
         return "s_clause";
+    case Op::S_InstPrefetch:
+        return "s_inst_prefetch";
     case Op::S_DelayAlu:
         return "s_delay_alu";
     case Op::S_WaitAlu:

@@ -8968,6 +8968,7 @@ private:
         }
         case Op::S_Nop:
         case Op::S_Clause:
+        case Op::S_InstPrefetch:
         case Op::S_DelayAlu:
         case Op::S_WaitAlu:
         case Op::S_Waitcnt:
@@ -12467,6 +12468,7 @@ private:
             return LiftMemTime(instruction);
         case Op::S_Nop:
         case Op::S_Clause:
+        case Op::S_InstPrefetch:
         case Op::S_DelayAlu:
         case Op::S_WaitAlu:
         case Op::S_Waitcnt:
