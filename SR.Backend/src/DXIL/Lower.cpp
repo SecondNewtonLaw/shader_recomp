@@ -218,10 +218,39 @@ public:
                 return std::unexpected(terminator.error());
         }
 
+        // The validator derives the shader's flags from the module, so the module
+        // has to state the ones it actually used.
+        m_program.usesInt64 = UsesInt64(m_program);
+
         return std::move(m_program);
     }
 
 private:
+    // A module does 64-bit integer arithmetic when any value it builds or moves is
+    // i64: that is what sets m_bInt64Ops in DxilShaderFlags, and with it the
+    // ShaderFeatureInfo_Int64Ops bit the feature part must carry.
+    static bool UsesInt64(const Program& program)
+    {
+        for (const auto& function : program.functions)
+        {
+            for (const Block& block : function->blocks)
+            {
+                for (const Instruction& instruction : block.instructions)
+                {
+                    const InstructionData& data = instruction.Data();
+                    if (data.resultType == TypeId::I64)
+                        return true;
+                    for (const Value& operand : data.operands)
+                    {
+                        if (operand.type == TypeId::I64 || operand.pointee == TypeId::I64)
+                            return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     [[nodiscard]] static std::string LabelOf(std::size_t block)
     {
         return block == 0 ? "entry" : "block" + std::to_string(block);

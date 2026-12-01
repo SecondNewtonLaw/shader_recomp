@@ -250,13 +250,19 @@ std::vector<std::uint8_t> BuildPsv0(const Program& program)
     return body;
 }
 
-// SFI0 is the shader feature mask, and a shader that uses none of the features it
-// tracks leaves it empty.
-std::vector<std::uint8_t> BuildFeatureInfo()
+// SFI0 is the shader feature mask, and the validator regenerates it from the module
+// (DxilContainerValidation.cpp, VerifyFeatureInfoMatches) and compares. The one bit
+// a lowered shader sets is ShaderFeatureInfo_Int64Ops (DxilConstants.h) when the
+// module does 64-bit integer arithmetic.
+std::vector<std::uint8_t> BuildFeatureInfo(const Program& program)
 {
+    std::uint64_t features = 0;
+    if (program.usesInt64)
+        features |= 0x8000ull; // ShaderFeatureInfo_Int64Ops
+
     std::vector<std::uint8_t> body;
-    Append32(body, 0);
-    Append32(body, 0);
+    Append32(body, static_cast<std::uint32_t>(features & 0xFFFFFFFFu));
+    Append32(body, static_cast<std::uint32_t>(features >> 32));
     return body;
 }
 
@@ -313,7 +319,7 @@ std::vector<std::uint8_t> AssembleContainer(const Program& program)
     // The parts dxc writes ahead of the program, in the same order. The statistics
     // and hash parts are not written: neither is validated.
     std::vector<std::pair<std::string, std::vector<std::uint8_t>>> parts;
-    parts.emplace_back("SFI0", BuildFeatureInfo());
+    parts.emplace_back("SFI0", BuildFeatureInfo(program));
     parts.emplace_back("ISG1", BuildSignature());
     parts.emplace_back("OSG1", BuildSignature());
     parts.emplace_back("PSV0", BuildPsv0(program));

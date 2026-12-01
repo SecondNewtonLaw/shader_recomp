@@ -29,10 +29,12 @@ namespace {
 // grew with the third revision.
 constexpr std::uint32_t mdValidatorMinor = 9;
 
-// The shader flags a module with one structured UAV declares. dxc writes exactly
-// this for the same shape: kEnableRawAndStructuredBuffers, and nothing else
-// (DxilConstants.h), with SFI0 left empty.
-constexpr std::uint64_t kResourceShaderFlags = 0x100010ull;
+// Shader flags, from DxilShaderFlags.h. The validator computes these from the
+// module and refuses a mismatch, so the emitter states what it emitted:
+// kEnableRawAndStructuredBuffers (bit 4) when the test ABI's buffer is bound, and
+// the raw m_bInt64Ops bit (bit 20) when the module does 64-bit integer arithmetic.
+constexpr std::uint64_t kFlagRawAndStructuredBuffers = 0x10ull;
+constexpr std::uint64_t kFlagInt64Ops = 0x100000ull;
 
 
 // ------------------------------------------------------------------ block ids
@@ -385,10 +387,15 @@ private:
         AddConstant(Value::ConstantInt(m_program.shaderModelMinor, TypeId::I32));
         AddConstant(Value::ConstantInt(mdValidatorMinor, TypeId::I32));
 
+        m_flags = (m_program.testBuffer ? kFlagRawAndStructuredBuffers : 0ull) |
+                  (m_program.usesInt64 ? kFlagInt64Ops : 0ull);
+
+        if (m_flags != 0)
+            AddConstant(Value::ConstantInt(m_flags, TypeId::I64));
+
         if (m_program.testBuffer)
         {
             AddConstant(Value::ConstantInt(12, TypeId::I32)); // structured buffer
-            AddConstant(Value::ConstantInt(kResourceShaderFlags, TypeId::I64));
             // The metadata names the resource's element type as an `undef` of a
             // pointer to it, so that type has to exist in the table and so does a
             // constant carrying it.
@@ -615,10 +622,10 @@ private:
         // derives from the module, as tag 0 of the entry point properties. The bit
         // that matters here is kEnableRawAndStructuredBuffers (0x10, DxilConstants.h)
         // together with the flag the validator reported as 0x100000.
-        if (m_program.testBuffer)
+        if (m_flags != 0)
         {
             const unsigned mdTag = AddValue(TypeId::I32, Value::ConstantInt(0, TypeId::I32));
-            const unsigned mdFlags = AddValue(TypeId::I64, Value::ConstantInt(kResourceShaderFlags, TypeId::I64));
+            const unsigned mdFlags = AddValue(TypeId::I64, Value::ConstantInt(m_flags, TypeId::I64));
             const unsigned mdProperties =
                 AddNode({Operand(mdTag), Operand(mdFlags), Operand(mdFour), Operand(mdThreads)});
             m_properties = mdProperties;
@@ -1281,6 +1288,7 @@ private:
     std::vector<std::pair<std::string, std::vector<unsigned>>> m_namedMetadata;
     std::map<const InstructionData*, unsigned> m_instructionIds;
     unsigned m_properties = 0;
+    std::uint64_t m_flags = 0;
     unsigned m_instructionBase = 0;
 };
 

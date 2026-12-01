@@ -290,6 +290,9 @@ public:
     // Whether the module binds the test ABI's buffer, which the resource metadata
     // and the pipeline state validation record both describe.
     bool testBuffer = false;
+    // Whether the module does 64-bit integer arithmetic, which the validator
+    // derives from the module and requires the flags and the feature part to state.
+    bool usesInt64 = false;
 };
 
 [[nodiscard]] std::string_view TypeName(TypeId type);
