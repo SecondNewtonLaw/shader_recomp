@@ -349,6 +349,48 @@ asserts the entry point, the `dx.op` declaration and the metadata; the emitted t
 for that fixture assembles with `llvm-as` (exit 0) and round-trips through
 `llvm-dis`.
 
+#### The container
+
+`LowerToContainer(module, options)` returns the blob D3D12 takes as
+`D3D12_SHADER_BYTECODE`; `--dxbc <out.dxil>` writes the same bytes. The container is
+`DxilContainerHeader` (fourcc `DXBC`, MD5 of the container with the digest excluded,
+version 1.0, size, part table) followed by one `DXIL` part holding a
+`DxilProgramHeader` and the bitcode:
+
+| Field | Value |
+|---|---|
+| `ProgramVersion` | `(shaderKind << 16) \| (major << 4) \| minor`, compute 6.0 is `0x00050060` |
+| `SizeInUint32` | the program header plus the padded bitcode, in words |
+| `DxilMagic` | `DXIL` |
+| `DxilVersion` | `0x100` for 6.0 through `0x108` for 6.8 |
+| `BitcodeOffset` | 16, the size of `DxilBitcodeHeader`, so the bitcode starts at part + 32 |
+
+The bitcode is written in process by `SR.Backend/DXIL/Bitcode.cpp`, in the dialect a
+DXIL container carries: LLVM 3.7's, with module version 1 (relative value ids), the
+type block and typed pointers. Nothing shells out to `dxc` or `llvm-as`. Every
+record is an `UNABBREV_RECORD`, so no abbreviation table has to be reproduced. The
+module declares `dxil-pc-shadermodel6.<minor>-compute`, and the metadata the runtime
+checks: `dx.version` (1.<minor>), `dx.valver` (1.0), `dx.shaderModel`, and
+`dx.entryPoints` as `!{void ()* @entry, !"entry", null, null, !{i32 4, numthreads}}`.
+
+The shader model is a declaration, so the mapping is direct: `shaderModel` 60..68
+becomes DXIL 1.0..1.8, and anything outside that range is refused with
+`SR-DXIL-020` rather than clamped, because clamping would claim the module is older
+than its metadata says. `SR-DXIL-001` refuses a non-compute stage: the signature and
+resource metadata for the other stages is not written.
+
+What the container does not carry yet is the reflection and validation data the
+runtime reads before it looks at the module: `PSV0` (the pipeline state validation
+record, which is where the resource bindings and the entry point name live), `SFI0`,
+`ISG1`/`OSG1` and `STAT`. Those belong with resource lowering, because `PSV0` is the
+table the bindings are written into. Until they land the blob is structurally a DXIL
+container and its bitcode reads back through an independent LLVM reader, but the
+runtime has no pipeline state validation record to accept.
+
+The tests assert the container fields, read the blob back through
+`DxbcContainer::Parse` and `DxilReader`, and check that 6.6 maps to `0x00050066` and
+`0x106` while 69 is refused.
+
 ## 8. Target graph
 
 Current backbone:

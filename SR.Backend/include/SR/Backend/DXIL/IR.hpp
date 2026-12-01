@@ -263,10 +263,21 @@ class Program
 public:
     [[nodiscard]] Function* AddFunction(std::string name = "main", TypeId returns = TypeId::Void);
 
+    // The target triple the module declares. DXIL states the stage and the shader
+    // model in the triple, and the runtime checks it against !dx.shaderModel.
+    [[nodiscard]] std::string Triple() const;
+
     // LLVM IR text with the DXIL metadata a compute shader needs.
     [[nodiscard]] std::string Print() const;
 
     std::vector<std::unique_ptr<Function>> functions;
+
+    // The entry point a container names, and the shader model the module declares.
+    std::string entryPoint = "main";
+    std::uint32_t shaderModelMajor = 6;
+    std::uint32_t shaderModelMinor = 0;
+    // DXIL's entry kind: 0 pixel, 1 vertex, 5 compute.
+    std::uint32_t shaderKind = 5;
 };
 
 [[nodiscard]] std::string_view TypeName(TypeId type);

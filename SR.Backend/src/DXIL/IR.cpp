@@ -314,12 +314,19 @@ std::string PrintInstruction(const Instruction& instruction, const IdMap& ids)
 
 } // namespace
 
+std::string Program::Triple() const
+{
+    const char* stage = shaderKind == 0 ? "pixel" : shaderKind == 1 ? "vertex" : "compute";
+    return "dxil-pc-shadermodel" + std::to_string(shaderModelMajor) + "." + std::to_string(shaderModelMinor) + "-" +
+           stage;
+}
+
 std::string Program::Print() const
 {
     std::ostringstream out;
     out << "; DXIL emitted from the shader-recomp IL\n";
-    out << "target datalayout = \"e-m:e-p:32:32-i1:32-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64\"\n";
-    out << "target triple = \"dxil-ms-dx\"\n\n";
+    out << "target datalayout = \"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64\"\n";
+    out << "target triple = \"" << Triple() << "\"\n\n";
 
     // Declare the dx.op functions the calls name.
     std::vector<std::string> declared;
@@ -366,16 +373,20 @@ std::string Program::Print() const
         out << "}\n\n";
     }
 
-    // The metadata a compute shader needs.
+    // The metadata a DXIL module declares: the version it targets, the validator
+    // version it needs, the shader model, and the entry point. The entry point
+    // names the function itself, its name and its properties, in that order.
     out << "!dx.version = !{!0}\n";
-    out << "!dx.valver = !{!1}\n";
-    out << "!dx.shaderModel = !{!2}\n";
-    out << "!dx.entryPoints = !{!3}\n";
-    out << "!0 = !{i32 1, i32 0}\n";
-    out << "!1 = !{i32 1, i32 0}\n";
-    out << "!2 = !{!\"cs\", i32 6, i32 0}\n";
-    out << "!3 = !{i32 5, ptr @" << (functions.empty() ? std::string("main") : functions.front()->name)
-        << ", !\"main\", ptr null, ptr null}\n";
+    out << "!dx.valver = !{!0}\n";
+    out << "!dx.shaderModel = !{!1}\n";
+    out << "!dx.entryPoints = !{!2}\n";
+    out << "!0 = !{i32 1, i32 " << shaderModelMinor << "}\n";
+    out << "!1 = !{!\"" << (shaderKind == 0 ? "ps" : shaderKind == 1 ? "vs" : "cs") << "\", i32 "
+        << shaderModelMajor << ", i32 " << shaderModelMinor << "}\n";
+    out << "!2 = !{void ()* @" << (functions.empty() ? std::string("main") : functions.front()->name)
+        << ", !\"" << entryPoint << "\", null, null, !3}\n";
+    out << "!3 = !{i32 4, !4}\n";
+    out << "!4 = !{i32 1, i32 1, i32 1}\n";
     return out.str();
 }
 

@@ -251,6 +251,8 @@ sr_add_library(SR.Backend
         SR.Backend/src/SpirvEmitter.cpp
         SR.Backend/src/DXIL/IR.cpp
         SR.Backend/src/DXIL/Lower.cpp
+        SR.Backend/src/DXIL/Bitcode.cpp
+        SR.Backend/src/DXIL/Container.cpp
 )
 target_link_libraries(SR.Backend PUBLIC SR.Common)
 foreach (spirv_library SPIRV-Headers SPIRV-Tools-static SPIRV-Tools-opt)

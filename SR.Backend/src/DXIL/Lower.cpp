@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "SR/Backend/DXIL/IR.hpp"
+#include "Container.hpp"
 
 namespace SR::Backend::DXIL {
 namespace {
@@ -177,7 +178,7 @@ class Lowering
 public:
     explicit Lowering(const IL::Module& module) : m_module(module) {}
 
-    Result<std::string> Run()
+    Result<Program> Build()
     {
         if (m_module.stage != IL::Stage::Compute)
             return std::unexpected(
@@ -207,7 +208,7 @@ public:
                 return std::unexpected(terminator.error());
         }
 
-        return m_program.Print();
+        return std::move(m_program);
     }
 
 private:
@@ -563,7 +564,43 @@ private:
 
 Result<std::string> LowerToText(const IL::Module& module)
 {
-    return Lowering(module).Run();
+    auto program = Lowering(module).Build();
+    if (!program)
+        return std::unexpected(program.error());
+    return program->Print();
+}
+
+Result<std::vector<std::uint8_t>> LowerToContainer(const IL::Module& module, const ContainerOptions& options)
+{
+    // The shader model is a declaration: it says which DXIL the module may use.
+    // The mapping is the one DXIL documents, 6.0 -> 1.0 through 6.8 -> 1.8, and a
+    // model outside it is refused rather than clamped, because clamping would
+    // claim a module is older than its metadata says.
+    if (options.shaderModel < 60 || options.shaderModel > 68)
+        return std::unexpected(MakeError("SR-DXIL-020",
+                                         "shader model " + std::to_string(options.shaderModel) +
+                                             " is outside the supported range 60..68",
+                                         0));
+
+    if (!options.compute)
+        return std::unexpected(
+            MakeError("SR-DXIL-001", "the DXIL backend lowers compute shaders only", 0));
+
+    auto program = Lowering(module).Build();
+    if (!program)
+        return std::unexpected(program.error());
+
+    program->entryPoint = options.entry;
+    // The metadata names the entry function by value and by string, and the
+    // validator checks that string against the function's own name, so the two
+    // have to be the same.
+    if (!program->functions.empty())
+        program->functions.front()->name = options.entry;
+    program->shaderModelMajor = 6;
+    program->shaderModelMinor = options.shaderModel - 60;
+    program->shaderKind = 5;
+
+    return AssembleContainer(*program);
 }
 
 } // namespace SR::Backend::DXIL

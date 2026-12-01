@@ -27,6 +27,7 @@ void PrintUsage()
               << "       shader-recomp --inspect <input>\n"
               << "       shader-recomp [--arch <name>] [--stage <name>] [--dump-il] --spirv <output.spv> <input>\n"
               << "       shader-recomp [--arch <name>] [--stage <name>] --dxil <output.ll> <input>\n"
+              << "       shader-recomp [--arch <name>] [--stage <name>] --dxbc <output.dxil> <input>\n"
               << '\n'
               << "Registered readers: spirv, xbox, dxil, dxbc, cubin, hsaco\n"
               << "Architectures: gfx10, gfx1013, gfx1030, gfx1100, gfx1150, gfx1200\n"
@@ -34,6 +35,7 @@ void PrintUsage()
               << "Stages: compute (default for code objects), vertex, fragment, geometry.\n"
               << "Options: --test-abi, --wave64, --user-data <d0,d1,...>, --user-data-push <count>, --interpret,\n"
               << "         --dxil <output.ll> (LLVM IR text with DXIL metadata),\n"
+              << "         --dxbc <output.dxil> (DXBC container for D3D12_SHADER_BYTECODE),\n"
               << "         --gs-input <points|lines|lines-adj|triangles|triangles-adj>,\n"
               << "         --gs-output <points|line-strip|triangle-strip>, --gs-vertices <n>,\n"
               << "         --gs-output-registers <n>, --image-format <r32ui>,\n"
@@ -84,6 +86,7 @@ int main(int argc, char** argv)
     bool archSpecified = false;
     std::string stageName;
     std::string dxilOutput;
+    std::string dxbcOutput;
     bool inspect = false;
     bool recompile = false;
     bool dumpIl = false;
@@ -292,6 +295,13 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (argument == "--dxbc" && i + 1 < argc)
+        {
+            dxbcOutput = argv[++i];
+            recompile = true;
+            continue;
+        }
+
         if (argument == "--spirv" && i + 1 < argc)
         {
             output = argv[++i];
@@ -400,6 +410,22 @@ int main(int argc, char** argv)
     {
         std::cerr << SR::ToString(module.error()) << '\n';
         return 1;
+    }
+
+    if (!dxbcOutput.empty())
+    {
+        SR::Backend::DXIL::ContainerOptions options;
+        options.entry = (shader && !shader->entryPoint.empty()) ? shader->entryPoint : "main";
+        const auto blob = SR::Backend::DXIL::LowerToContainer(*module, options);
+        if (!blob)
+        {
+            std::cerr << SR::ToString(blob.error()) << '\n';
+            return 1;
+        }
+        std::ofstream out(dxbcOutput, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(blob->data()), static_cast<std::streamsize>(blob->size()));
+        std::cout << "wrote " << dxbcOutput << ": " << blob->size() << " bytes of DXIL container\n";
+        return 0;
     }
 
     if (!dxilOutput.empty())
