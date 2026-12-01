@@ -63,6 +63,36 @@ title's own UAV barriers order the write.
 The miss path is a branch: the store is skipped when no entry covers the address, so
 the block splits and the continuation becomes a new block.
 
+## The reference dxc emits (`store_ref.ll`, cs_6_6)
+
+dxc's own end-to-end version of this rewrite, which is what the pass has to match:
+
+```llvm
+%1  = call %dx.types.Handle @dx.op.createHandleFromBinding(i32 217, %dx.types.ResBind { i32 0, i32 0, i32 15, i8 0 }, i32 0, i1 false)
+%2  = call %dx.types.Handle @dx.op.annotateHandle(i32 216, %dx.types.Handle %1, %dx.types.ResourceProperties { i32 10, i32 1029 })
+%3  = call %dx.types.ResRet.i32 @dx.op.bufferLoad.i32(i32 68, %dx.types.Handle %2, i32 0, i32 undef)   ; header
+...
+%14 = call %dx.types.ResRet.i32 @dx.op.bufferLoad.i32(i32 68, %dx.types.Handle %13, i32 %12, i32 undef) ; 1+mid
+...
+%30 = call %dx.types.ResRet.i32 @dx.op.bufferLoad.i32(i32 68, %dx.types.Handle %13, i32 %24, i32 undef) ; candidate at lo
+%41 = call %dx.types.Handle @dx.op.createHandleFromBinding(i32 217, %dx.types.ResBind { i32 0, i32 4095, i32 15, i8 1 }, i32 %40, i1 true)
+call void @dx.op.rawBufferStore.i32(i32 140, %dx.types.Handle %42, i32 %34, i32 undef, i32 -559038737, i32 undef, i32 undef, i32 undef, i8 1, i32 4)
+```
+
+The details that are easy to get wrong, all of them dxc's:
+
+- the table handle is created **once, at function entry**, and reused by every load; the UAV
+  handle is created **after** the entry lookup, with `nonUniformIndex = true`;
+- the header load uses index 0 and `elementOffset = undef` (0 is read the same way, but
+  matching dxc keeps a diff honest);
+- the candidate is loaded at index `lo`, not at `1 + (lo - 1)` recomputed;
+- miss and out-of-range branch to a **shared exit block**; dxc never masks the store;
+- store index is the byte offset, mask `1`, alignment `4`; the x4 form is four stores at
+  `+0/+4/+8/+12`, each mask `1` — not one store with mask 15;
+- the 64-bit comparison is two `icmp`s over the dwords (hi, then lo), not an `i64` compare.
+- dxc also inserts `dx.op.annotateHandle` (216) with `%dx.types.ResourceProperties`
+  after each `createHandleFromBinding`.
+
 ## What is implemented
 
 Nothing of the pass itself yet. `SR-DXIL-032` still refuses the store, and it names
