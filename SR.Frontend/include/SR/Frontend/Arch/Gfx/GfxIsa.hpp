@@ -1204,6 +1204,10 @@ enum class Op : std::uint16_t
     V_FfbhI32,
     // VOP2 forms the gfx10 base encodes.
     V_Dot2cF32F16,
+    // VOP2 with a 32-bit literal addend: D = S0 * S1 + literal.
+    V_MadakF32,
+    V_FmaakF32,
+    V_FmaLegacyF32,
     V_MulLegacyF32,
     V_Dot4cI32I8,
     V_CvtPkrtzF16F32,

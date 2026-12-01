@@ -257,6 +257,13 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Vop2, 41, Op::V_SubCoCiU32, "v_sub_co_ci_u32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
     Make(Encoding::Vop2, 42, Op::V_SubrevCoCiU32, "v_subrev_co_ci_u32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
     Make(Encoding::Vop2, 8, Op::V_MulF32, "v_mul_f32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
+    // VOP2 33 and 45: the multiply-add forms whose addend is a 32-bit literal, so
+    // the instruction is eight bytes. `ak` is the literal addend; `mad` multiplies
+    // and adds as two operations and `fma` fuses them.
+    Make(Encoding::Vop2, 33, Op::V_MadakF32, "v_madak_f32",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc, OperandKind::Literal}),
+    Make(Encoding::Vop2, 45, Op::V_FmaakF32, "v_fmaak_f32",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc, OperandKind::Literal}),
     Make(Encoding::Vop2, 27, Op::V_AndB32, "v_and_b32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
     Make(Encoding::Vop2, 28, Op::V_OrB32, "v_or_b32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
     Make(Encoding::Vop2, 29, Op::V_XorB32, "v_xor_b32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Vsrc}),
@@ -343,6 +350,10 @@ constexpr std::array kGfx10 = {
     // for VOP2 (7), and the VOP3 form differs only in where the operands live.
     Make(Encoding::Vop3, 263, Op::V_MulLegacyF32, "v_mul_legacy_f32",
          {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
+    // VOP3 320: the legacy fused multiply-add, whose multiply step keeps the
+    // legacy signed-zero rule the multiply-only form already states.
+    Make(Encoding::Vop3, 320, Op::V_FmaLegacyF32, "v_fma_legacy_f32",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 331, Op::V_FmaF32, "v_fma_f32",
          {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 283, Op::V_AndB32, "v_and_b32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
@@ -3298,6 +3309,12 @@ std::string_view ToString(Op op) noexcept
         return "v_ffbh_i32";
     case Op::V_Dot2cF32F16:
         return "v_dot2c_f32_f16";
+    case Op::V_MadakF32:
+        return "v_madak_f32";
+    case Op::V_FmaakF32:
+        return "v_fmaak_f32";
+    case Op::V_FmaLegacyF32:
+        return "v_fma_legacy_f32";
     case Op::V_MulLegacyF32:
         return "v_mul_legacy_f32";
     case Op::V_Dot4cI32I8:

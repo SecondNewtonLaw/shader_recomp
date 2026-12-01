@@ -3492,6 +3492,69 @@ private:
 
     // v_mul_legacy_f32 follows the DX9 rule: a zero factor makes the product
     // zero even when the other factor is an infinity or a NaN.
+    // v_madak_f32 and v_fmaak_f32: D = S0 * S1 + literal, the first as two
+    // operations and the second fused. The addend is the instruction's literal.
+    [[nodiscard]] Result<void> LiftMultiplyAddLiteral(const DecodedInstruction& instruction, bool fused)
+    {
+        const auto first = ReadFloatSource(instruction, 1);
+        if (!first)
+            return std::unexpected(first.error());
+        const auto second = ReadFloatSource(instruction, 2);
+        if (!second)
+            return std::unexpected(second.error());
+
+        const IL::TypeId f32 = m_module.types.F32();
+        const IL::ValueId addend =
+            Bitcast(f32, m_builder.ConstantU32(instruction.operands[3].value));
+        const IL::ValueId result =
+            fused ? m_builder.Emit(f32,
+                                   IL::Op::Ternary,
+                                   static_cast<std::uint16_t>(IL::TernaryOp::Fma),
+                                   {*first, *second, addend},
+                                   {},
+                                   IL::NoPayload,
+                                   instruction.pc,
+                                   static_cast<std::uint16_t>(instruction.op),
+                                   false)
+                  : Bin(instruction,
+                        IL::BinaryOp::FAdd,
+                        Bin(instruction, IL::BinaryOp::FMul, *first, *second, f32),
+                        addend,
+                        f32);
+        return WriteDest(instruction.operands[0], Bitcast(m_module.types.U32(), result), instruction.pc);
+    }
+
+    // v_fma_legacy_f32: D = S0 * S1 + S2, where the multiply keeps the legacy
+    // rule the multiply-only form uses - a zero operand makes the product +0, so
+    // the sign of a zero is dropped before the add. Denormal flushing is not part
+    // of that rule and is not modelled; the fixture covers finite, non-denormal
+    // values and the signed zero explicitly.
+    [[nodiscard]] Result<void> LiftFmaLegacy(const DecodedInstruction& instruction)
+    {
+        const auto first = ReadFloatSource(instruction, 1);
+        if (!first)
+            return std::unexpected(first.error());
+        const auto second = ReadFloatSource(instruction, 2);
+        if (!second)
+            return std::unexpected(second.error());
+        const auto addend = ReadFloatSource(instruction, 3);
+        if (!addend)
+            return std::unexpected(addend.error());
+
+        const IL::TypeId f32 = m_module.types.F32();
+        const IL::ValueId zero = m_builder.ConstantF32(0.0f);
+        const IL::ValueId firstZero =
+            m_builder.CompareValue(IL::CompareOp::FOrdEq, *first, zero, false);
+        const IL::ValueId secondZero =
+            m_builder.CompareValue(IL::CompareOp::FOrdEq, *second, zero, false);
+        const IL::ValueId product = Bin(instruction, IL::BinaryOp::FMul, *first, *second, f32);
+        IL::ValueId legacy = m_builder.SelectValue(f32, firstZero, zero, product, false);
+        legacy = m_builder.SelectValue(f32, secondZero, zero, legacy, false);
+
+        const IL::ValueId result = Bin(instruction, IL::BinaryOp::FAdd, legacy, *addend, f32);
+        return WriteDest(instruction.operands[0], Bitcast(m_module.types.U32(), result), instruction.pc);
+    }
+
     [[nodiscard]] Result<void> LiftMulLegacy(const DecodedInstruction& instruction)
     {
         const auto first = ReadFloatSource(instruction, 1);
@@ -12138,6 +12201,12 @@ private:
             return LiftDot2Accumulate(instruction);
         case Op::V_Dot4cI32I8:
             return LiftDot4Accumulate(instruction);
+        case Op::V_MadakF32:
+            return LiftMultiplyAddLiteral(instruction, false);
+        case Op::V_FmaakF32:
+            return LiftMultiplyAddLiteral(instruction, true);
+        case Op::V_FmaLegacyF32:
+            return LiftFmaLegacy(instruction);
         case Op::V_MulLegacyF32:
             return LiftMulLegacy(instruction);
         case Op::V_PermB32:
