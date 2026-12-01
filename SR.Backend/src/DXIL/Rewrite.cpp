@@ -45,6 +45,8 @@ enum : unsigned
     kFuncLoad = 20,
     kFuncCmp2 = 28,
     kFuncVSelect = 29,
+    kFuncExtractElt = 26,
+    kFuncInsertElt = 27,
     kFuncExtractVal = 30,
     kFuncInsertVal = 33,
     kFuncCall = 34,
@@ -87,6 +89,16 @@ bool DescribeInstruction(unsigned code, InstructionShape& shape)
         shape.producesValue = false;
         return true;
     case kFuncPhi:
+        shape.producesValue = true;
+        return true;
+    case kFuncExtractElt:
+        // EXTRACTELT: [vec, index], each a value reference
+        shape.valueOperands = {0, 1};
+        shape.producesValue = true;
+        return true;
+    case kFuncInsertElt:
+        // INSERTELT: [vec, element, index]
+        shape.valueOperands = {0, 1, 2};
         shape.producesValue = true;
         return true;
     case kFuncAlloca:
@@ -311,11 +323,17 @@ Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex, unsig
     {
         RewriteBlock::Entry& entry = body.entries[index];
         if (entry.isBlock)
-            return std::unexpected(MakeError("SR-DXIL-055", "a function body nests a block"));
+        {
+            if (!placed)
+                insertAt = index;
+            placed = true;
+            continue; // a nested block holds no instructions and is copied as it is
+        }
 
         InstructionShape shape;
         if (!DescribeInstruction(entry.record.code, shape))
-            return std::unexpected(MakeError("SR-DXIL-056", "an instruction the rewriter cannot decode"));
+            return std::unexpected(MakeError("SR-DXIL-056", "the rewriter cannot decode a function-body record with code " +
+                                                               std::to_string(entry.record.code)));
 
         if (!placed && instruction >= afterInstruction)
         {
