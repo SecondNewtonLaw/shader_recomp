@@ -269,8 +269,12 @@ if ($mesh.Count -gt 0) {
 
 $results = @($translated | ForEach-Object {
     $entry = $_
-    if ($entry.Translated -and $entry.Stage -ne "compute" -and $entry.Stage -ne "mesh" -and (Test-Path $draw)) {
+    if ($entry.Translated -and ($entry.Stage -eq "vertex" -or $entry.Stage -eq "fragment") -and (Test-Path $draw)) {
         $entry.DriverIsa = "via draw"
+    }
+    elseif ($entry.Translated -and $entry.Stage -eq "geometry") {
+        $entry.DriverIsa = "skipped"
+        $entry.Note = "no geometry stage on this device"
     }
     [pscustomobject]@{
         Target = $entry.Target
@@ -292,8 +296,10 @@ if ((Test-Path $vertex) -and (Test-Path $fragment) -and (Test-Path $draw)) {
         Target = "gfx1030/triangle+solid"
         Stage = "vs+ps"
         Spirv = "yes"
-        DriverIsa = "via draw"
-        Note = if ($rendered) { "$($rendered.Matches[0].Value); $($centre.Matches[0].Value)" } else { "draw failed" }
+        DriverIsa = if ($rendered) { "via draw" } elseif (($drawOutput | Out-String) -match "does not run geometry shaders") { "skipped" } else { "no" }
+        Note = if ($rendered) { "$($rendered.Matches[0].Value); $($centre.Matches[0].Value)" }
+               elseif (($drawOutput | Out-String) -match "does not run geometry shaders") { "no geometry stage on this device" }
+               else { "draw failed" }
     }
 }
 
@@ -309,8 +315,10 @@ if ((Test-Path $geometry) -and (Test-Path $emptyVertex) -and (Test-Path $fragmen
         Target = "gfx1030/empty+geometry+solid"
         Stage = "vs+gs+ps"
         Spirv = "yes"
-        DriverIsa = "via draw"
-        Note = if ($rendered) { "$($rendered.Matches[0].Value); $($centre.Matches[0].Value)" } else { "draw failed" }
+        DriverIsa = if ($rendered) { "via draw" } elseif (($drawOutput | Out-String) -match "does not run geometry shaders") { "skipped" } else { "no" }
+        Note = if ($rendered) { "$($rendered.Matches[0].Value); $($centre.Matches[0].Value)" }
+               elseif (($drawOutput | Out-String) -match "does not run geometry shaders") { "no geometry stage on this device" }
+               else { "draw failed" }
     }
 }
 
@@ -326,8 +334,10 @@ if ((Test-Path $geometryRead) -and (Test-Path $vertex) -and (Test-Path $fragment
         Target = "gfx1030/triangle+geometry_read+solid"
         Stage = "vs+gs+ps"
         Spirv = "yes"
-        DriverIsa = "via draw"
-        Note = if ($rendered) { "$($rendered.Matches[0].Value); $($centre.Matches[0].Value)" } else { "draw failed" }
+        DriverIsa = if ($rendered) { "via draw" } elseif (($drawOutput | Out-String) -match "does not run geometry shaders") { "skipped" } else { "no" }
+        Note = if ($rendered) { "$($rendered.Matches[0].Value); $($centre.Matches[0].Value)" }
+               elseif (($drawOutput | Out-String) -match "does not run geometry shaders") { "no geometry stage on this device" }
+               else { "draw failed" }
     }
 }
 
@@ -342,8 +352,10 @@ if ((Test-Path $geometryStaged) -and (Test-Path $emptyVertex) -and (Test-Path $f
         Target = "gfx1030/empty+geometry_staged+solid"
         Stage = "vs+gs+ps"
         Spirv = "yes"
-        DriverIsa = "via draw"
-        Note = if ($rendered) { "$($rendered.Matches[0].Value); $($centre.Matches[0].Value)" } else { "draw failed" }
+        DriverIsa = if ($rendered) { "via draw" } elseif (($drawOutput | Out-String) -match "does not run geometry shaders") { "skipped" } else { "no" }
+        Note = if ($rendered) { "$($rendered.Matches[0].Value); $($centre.Matches[0].Value)" }
+               elseif (($drawOutput | Out-String) -match "does not run geometry shaders") { "no geometry stage on this device" }
+               else { "draw failed" }
     }
 }
 
@@ -355,7 +367,7 @@ $refused = @($results | Where-Object { $_.Spirv -eq "refused" })
 $failures = @($results | Where-Object { $_.Spirv -eq "no" })
 $accepted = @($results | Where-Object { $_.Spirv -eq "yes" }).Count
 $skipped = @($results | Where-Object { $_.DriverIsa -eq "skipped" }).Count
-Write-Host "$accepted of $($results.Count) fixtures translated in $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s; $($refused.Count) refused by design; $skipped skipped (no mesh pipeline on this device)"
+Write-Host "$accepted of $($results.Count) fixtures translated in $([math]::Round($watch.Elapsed.TotalSeconds, 1)) s; $($refused.Count) refused by design; $skipped skipped (no mesh or geometry stage on this device)"
 foreach ($entry in $refused) { Write-Host "REFUSED $($entry.Target): $($entry.Note)" }
 if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Host "FAIL $($_.Target): $($_.Note)" }

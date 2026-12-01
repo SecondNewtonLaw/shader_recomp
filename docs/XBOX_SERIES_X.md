@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the coarse-derivative samples as gradient samples, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`/`_c_cd`, the `_g16` packed gradient pair and the float min/max atomics, proved against a two-level image, a two-level depth surface and an R32_SFLOAT storage surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | the software device only. `tests/sweep.ps1` translates the corpus and sets the SwiftShader manifest; `tests/software.ps1` executes 72 of the modules there with 0 failures and skips 37 whose constructs that device does not implement (the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction); `tests/validated.ps1` runs a fixture with core, synchronization and best-practice validation and fails on any `Validation Error`; `tests/images.ps1` checks the level, bias, comparison, gradient and coarse-derivative samples against a two-level image and a two-level depth surface; `tests/flow.ps1` runs shaders whose control flow is the point - two counted loops with both branch directions, and a nested loop followed by a loop whose exit test sits in the middle - and compares the words they store against the values their source computes (1003/106 and 20/6/4); `tests/atomics.ps1` covers the buffer atomics on the buffer the dispatch addresses. The tools refuse to create a device on a vendor GPU: a hung AMD driver took the desktop down while these probes ran, so `SR.ISAProbe` and the driver-ISA round trip no longer run at all | title shader pack sweep |
+| Verification | the software device only. `tests/sweep.ps1` translates the corpus and sets the SwiftShader manifest; `tests/software.ps1` executes 72 of the modules there with 0 failures and skips 37 whose constructs that device does not implement (the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction); `tests/validated.ps1` runs a fixture with core, synchronization and best-practice validation and fails on any `Validation Error`; `tests/images.ps1` checks the level, bias, comparison, gradient and coarse-derivative samples against a two-level image and a two-level depth surface; `tests/graphics.ps1` draws the vertex and fragment pair on the software device and requires the pixel at the centre to be the colour the two stages computed (2080 pixels, 255 0 0 255); `tests/dataflow.ps1` compares the words each data-flow fixture stores against the buffer the IL interpreter computes for the same module, so the oracle cannot drift from the model - buffernarrow, bufferwide, typedmubuf, typedbufd16, typedbufd16hi and tbufferstore all agree; `tests/flow.ps1` runs shaders whose control flow is the point - two counted loops with both branch directions, and a nested loop followed by a loop whose exit test sits in the middle - and compares the words they store against the values their source computes (1003/106 and 20/6/4); `tests/atomics.ps1` covers the buffer atomics on the buffer the dispatch addresses. The tools refuse to create a device on a vendor GPU: a hung AMD driver took the desktop down while these probes ran, so `SR.ISAProbe` and the driver-ISA round trip no longer run at all | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -620,6 +620,25 @@ Each phase ends with something executable, not with a table entry.
    transitioned before a descriptor reads them, and the objects are destroyed.
    The gate reports whatever the layer says and fails on a single error; today it
    reports none for `gfx1030/imagecd`, with the words 101.0, 1.0, 101.0.
+   The graphics gate had to fix two things before it could assert anything. The
+   first is that every draw on the software device *failed*: the crash was inside
+   `vulkan-1.dll` under `RTSSVkLayer64.dll`, a third-party overlay registered as an
+   implicit Vulkan layer, which hooked `vkCreateDevice`. `SR.VkRun` and `SR.VkDraw`
+   now set `VK_LOADER_LAYERS_DISABLE=~implicit~` unless the caller already chose,
+   which disables implicit layers and leaves an explicitly requested one - the
+   validation layer the gate enables - alone. The second is that `SR.VkDraw`
+   enabled `geometryShader` unconditionally, so a device without it failed device
+   creation; the feature is now queried first.
+   With those fixed the pair rasterises: 2080 of 4096 pixels and a red centre, on
+   SwiftShader. The geometry stage is a different matter and the finding matters:
+   the software device reports **no geometry stage** and silently ignores a
+   pipeline that names one - it prints `Unsupported capability 2`,
+   `ExecutionModel: 3`, `EmitVertex` and `EndPrimitive`, then draws anyway with the
+   geometry shader doing nothing. Three earlier sweep rows read `via draw` for
+   exactly that reason, and one of them ("triangle+geometry_read+solid") drew only
+   because the vertex stage alone covers the screen. `SR.VkDraw` now refuses a
+   geometry pipeline on a device without the stage, the sweep reports those rows as
+   skipped, and `tests/graphics.ps1` records the skip rather than a pass.
    The control-flow gate found a backend defect the image fixtures could not:
    `gfx1030/flow2` needs an inner loop nested in an outer one, and a pointer value
    (an `alloca`'s result, or a phi of pointers) crosses a block boundary there. The

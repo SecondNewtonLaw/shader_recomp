@@ -44,6 +44,9 @@ struct Device
     VkQueue queue = VK_NULL_HANDLE;
     std::uint32_t queueFamily = 0;
     bool shaderInfo = false;
+    // Whether the device reports a geometry stage at all. A software device may
+    // not, and a pipeline that names one is then ignored rather than refused.
+    bool geometry = false;
 };
 
 bool HasExtension(VkPhysicalDevice device, const char* name)
@@ -114,8 +117,13 @@ Device CreateDevice(VkInstance instance, bool wantShaderInfo)
             queueInfo.queueCount = 1;
             queueInfo.pQueuePriorities = &priority;
 
+            // Ask for the geometry stage only when the device reports it: a
+            // software implementation may not, and enabling an absent feature
+            // fails device creation outright.
+            VkPhysicalDeviceFeatures supported{};
+            vkGetPhysicalDeviceFeatures(physical, &supported);
             VkPhysicalDeviceFeatures features{};
-            features.geometryShader = VK_TRUE;
+            features.geometryShader = supported.geometryShader;
 
             VkDeviceCreateInfo deviceInfo{};
             deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -129,6 +137,7 @@ Device CreateDevice(VkInstance instance, bool wantShaderInfo)
             device.physical = physical;
             device.queueFamily = i;
             device.shaderInfo = wantShaderInfo && shaderInfo;
+            device.geometry = supported.geometryShader;
             if (vkCreateDevice(physical, &deviceInfo, nullptr, &device.logical) != VK_SUCCESS)
                 continue;
             vkGetDeviceQueue(device.logical, i, 0, &device.queue);
@@ -238,6 +247,21 @@ namespace
            name.find("SwiftShader") != std::string_view::npos ||
            name.find("lvp_icd") != std::string_view::npos || name.find("warp") != std::string_view::npos;
 }
+// A third-party overlay (RTSS registers one) is an implicit Vulkan layer, and its
+// vkCreateDevice hook crashed inside vulkan-1.dll. Implicit layers are disabled
+// unless the caller chose otherwise; an explicitly requested layer - the
+// validation layer the gate enables through VK_INSTANCE_LAYERS - is unaffected.
+void DisableImplicitLayers()
+{
+    if (!EnvironmentVariable("VK_LOADER_LAYERS_DISABLE").empty())
+        return;
+#if defined(_MSC_VER)
+    _putenv_s("VK_LOADER_LAYERS_DISABLE", "~implicit~");
+#else
+    setenv("VK_LOADER_LAYERS_DISABLE", "~implicit~", 0);
+#endif
+}
+
 } // namespace
 int main(int argc, char** argv)
 {
@@ -247,6 +271,8 @@ int main(int argc, char** argv)
                      "software Vulkan manifest; this tool does not touch a vendor GPU\n";
         return 3;
     }
+
+    DisableImplicitLayers();
 
     // A driver fault must not swallow the progress already reported.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -547,6 +573,14 @@ int main(int argc, char** argv)
 
     VkShaderModule vertexModule = CreateModule(device.logical, vertexWords, argv[1]);
     VkShaderModule fragmentModule = CreateModule(device.logical, fragmentWords, argv[2]);
+    // A device without a geometry stage ignores a pipeline that names one - the
+    // software device does exactly that, and the draw then succeeds while the
+    // geometry shader never runs. Refusing keeps a passing draw honest.
+    if (!geometryWords.empty() && !device.geometry)
+    {
+        std::cerr << "this device does not run geometry shaders\n";
+        return 3;
+    }
     VkShaderModule geometryModule = VK_NULL_HANDLE;
     if (!geometryWords.empty())
     {

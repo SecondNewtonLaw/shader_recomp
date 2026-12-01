@@ -221,6 +221,21 @@ namespace
            name.find("SwiftShader") != std::string_view::npos ||
            name.find("lvp_icd") != std::string_view::npos || name.find("warp") != std::string_view::npos;
 }
+// A third-party overlay (RTSS registers one) is an implicit Vulkan layer, and its
+// vkCreateDevice hook crashed inside vulkan-1.dll. Implicit layers are disabled
+// unless the caller chose otherwise; an explicitly requested layer - the
+// validation layer the gate enables through VK_INSTANCE_LAYERS - is unaffected.
+void DisableImplicitLayers()
+{
+    if (!EnvironmentVariable("VK_LOADER_LAYERS_DISABLE").empty())
+        return;
+#if defined(_MSC_VER)
+    _putenv_s("VK_LOADER_LAYERS_DISABLE", "~implicit~");
+#else
+    setenv("VK_LOADER_LAYERS_DISABLE", "~implicit~", 0);
+#endif
+}
+
 } // namespace
 int main(int argc, char** argv)
 {
@@ -230,6 +245,8 @@ int main(int argc, char** argv)
                      "software Vulkan manifest; this tool does not touch a vendor GPU\n";
         return 3;
     }
+
+    DisableImplicitLayers();
 
     if (argc < 2)
     {
