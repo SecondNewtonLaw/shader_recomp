@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -36,6 +37,7 @@ void PrintUsage()
               << "Options: --test-abi, --wave64, --user-data <d0,d1,...>, --user-data-push <count>, --interpret,\n"
               << "         --dxil <output.ll> (LLVM IR text with DXIL metadata),\n"
               << "         --dxbc <output.dxil> (DXBC container for D3D12_SHADER_BYTECODE),\n"
+              << "         --shader-model <60..68> (the shader model --dxbc declares),\n"
               << "         --gs-input <points|lines|lines-adj|triangles|triangles-adj>,\n"
               << "         --gs-output <points|line-strip|triangle-strip>, --gs-vertices <n>,\n"
               << "         --gs-output-registers <n>, --image-format <r32ui>,\n"
@@ -87,6 +89,7 @@ int main(int argc, char** argv)
     std::string stageName;
     std::string dxilOutput;
     std::string dxbcOutput;
+    std::uint32_t dxilShaderModel = 60;
     bool inspect = false;
     bool recompile = false;
     bool dumpIl = false;
@@ -295,6 +298,12 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (argument == "--shader-model" && i + 1 < argc)
+        {
+            dxilShaderModel = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            continue;
+        }
+
         if (argument == "--dxbc" && i + 1 < argc)
         {
             dxbcOutput = argv[++i];
@@ -416,6 +425,7 @@ int main(int argc, char** argv)
     {
         SR::Backend::DXIL::ContainerOptions options;
         options.entry = (shader && !shader->entryPoint.empty()) ? shader->entryPoint : "main";
+        options.shaderModel = dxilShaderModel;
         const auto blob = SR::Backend::DXIL::LowerToContainer(*module, options);
         if (!blob)
         {
