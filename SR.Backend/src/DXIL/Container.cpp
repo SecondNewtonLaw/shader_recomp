@@ -208,45 +208,44 @@ constexpr std::uint32_t kPsvUavStructured = 8;
 
 std::vector<std::uint8_t> BuildPsv0(const Program& program)
 {
-    (void)program;
-
+    // The layout is the one SimplePSV reads (DxilContainerValidation.cpp:810) and
+    // the one ReadOrWrite writes (PSV.h:1183): the record begins with the runtime
+    // info's size, not with a size triple, and every table after the info is
+    // preceded by its own count.
+    //
+    //   u32 RuntimeInfoSize
+    //   PSVRuntimeInfo1  (36 bytes: the stage union, the wave lane bounds, the
+    //                     stage, the signature counts and the output vectors)
+    //   u32 ResourceCount
+    //   [u32 ResourceBindInfoSize, PSVResourceBindInfo0 * count]   when count > 0
+    //   u32 StringTableSize
+    //   u32 SemanticIndexTableEntries
     std::vector<std::uint8_t> body;
     Append32(body, kPsvRuntimeInfoSize);
-    // PSVResourceBindInfo0 is four words; the one UAV the test ABI binds is a
-    // structured buffer at space 0, one element at register 0.
-    Append32(body, program.testBuffer ? kPsvResourceBindInfoSize : 0u);
-    Append32(body, 0); // SignatureElementSize: compute has no signature
 
-    // PSVRuntimeInfo0 for compute: the stage-specific union is eight bytes here,
-    // then the wave lane bounds.
+    // PSVRuntimeInfo1, as PSV.h declares it.
+    Append32(body, 0);           // the stage-specific union, empty for compute
+    Append32(body, 0);
     Append32(body, 0);
     Append32(body, 0);
     Append32(body, 0);           // MinimumExpectedWaveLaneCount
     Append32(body, 0xFFFFFFFFu); // MaximumExpectedWaveLaneCount: unused
-
-    // PSVRuntimeInfo1: the stage and the view id share the first word, then the
-    // signature element counts and the packed output vectors, then the words this
-    // revision carries with no meaning for a compute shader.
     Append32(body, kPsvStageCompute);
-    Append32(body, 0);
-    Append32(body, 0);
-    Append32(body, 0);
-    Append32(body, 0);
+    Append32(body, 0);           // signature element counts and input vectors
+    Append32(body, 0);           // SigOutputVectors[4]
 
-    // The resource table: a count, then one entry per binding. UAVStructured is 8
-    // in PSVResourceType.
     Append32(body, program.testBuffer ? 1u : 0u);
     if (program.testBuffer)
     {
+        Append32(body, kPsvResourceBindInfoSize);
         Append32(body, kPsvUavStructured); // ResType
         Append32(body, 0);                 // Space
         Append32(body, 0);                 // LowerBound
         Append32(body, 0);                 // UpperBound: one element
     }
 
-    // The count is the record's last word: a module with no bindings ends there,
-    // and a string table would be rejected because this revision has no field that
-    // names an entry point.
+    Append32(body, 0); // StringTableSize
+    Append32(body, 0); // SemanticIndexTableEntries
     return body;
 }
 

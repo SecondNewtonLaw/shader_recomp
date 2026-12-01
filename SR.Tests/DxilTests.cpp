@@ -253,19 +253,21 @@ TEST_CASE("a compute module lowers to a DXBC container", "[dxil]")
     // The validation record, byte for byte what dxc emits for a compute shader
     // with the same stage, thread group size and entry name. The loop fixture's
     // kernel declares 32 x 2 x 1, and its entry is "main".
-    // The record dxil.dll approves for validator version 1.9: the stage, the wave
-    // lane bounds, the signature counts and the words this revision carries with
-    // no meaning for compute. The thread group size and the entry name are not
-    // part of this revision; !dx.entryPoints states both.
+    // The record dxil.dll approves for validator version 1.9 with no resources:
+    // the runtime info's size, the info itself (36 bytes), then the resource count,
+    // the string table size and the semantic index count. SimplePSV requires the
+    // parse to consume the part exactly (DxilContainerValidation.cpp:973), which is
+    // why the three trailing words are part of the shape.
     const std::string expected(
         "\x24\x00\x00\x00"                     // RuntimeInfoSize = 36
-        "\x00\x00\x00\x00\x00\x00\x00\x00" // bind info and signature element sizes
         "\x00\x00\x00\x00\x00\x00\x00\x00" // the stage union, empty for compute
+        "\x00\x00\x00\x00\x00\x00\x00\x00" // still the union
         "\x00\x00\x00\x00\xff\xff\xff\xff" // minimum and maximum wave lanes
         "\x05\x00\x00\x00"                     // compute, no view id
         "\x00\x00\x00\x00\x00\x00\x00\x00" // signature counts and output vectors
-        "\x00\x00\x00\x00\x00\x00\x00\x00" // carried by this revision, unused here
-        "\x00\x00\x00\x00",                    // the closing word
+        "\x00\x00\x00\x00"                     // resource count
+        "\x00\x00\x00\x00"                     // string table size
+        "\x00\x00\x00\x00",                    // semantic index entries
         52);
     REQUIRE(PartBody(bytes, FindPart(bytes, "PSV0")) == expected);
 
