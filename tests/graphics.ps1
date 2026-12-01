@@ -78,6 +78,28 @@ else {
     }
 }
 
+# A fragment stage that samples: the shader samples a two-level image once with a
+# bias of 1.0 and once plainly, and exports whether the biased sample reached a
+# level-1 texel. Red at the centre is that answer, so the draw proves the sample
+# reached the texture through a rasterised pipeline rather than a compute dispatch.
+$biasFragment = Translate "imagesamplebfrag" "fragment" @("--user-data", "0,0,0,0,0,0,0,0,0,0,0,0")
+$biasOutput = & $draw $vertex $biasFragment 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL fragment+sample: the draw did not run: $($biasOutput | Select-Object -First 1)"
+    $failures++
+}
+else {
+    $biasText = ($biasOutput | Out-String)
+    $centre = [regex]::Match($biasText, "centre rgba: (.*)")
+    if (-not $centre.Success -or $centre.Groups[1].Value.Trim() -ne "255 0 0 255") {
+        Write-Host "FAIL fragment+sample: expected centre 255 0 0 255, got '$($centre.Groups[1].Value)'"
+        $failures++
+    }
+    else {
+        Write-Host "PASS fragment+sample: the biased sample read level 1 through a rasterised pipeline"
+    }
+}
+
 # The geometry stage cannot be checked here: a device without it ignores the
 # pipeline, so the tool refuses and the result is a skip with a reason.
 $geometry = Translate "geometry" "geometry" @("--gs-vertices", "3")

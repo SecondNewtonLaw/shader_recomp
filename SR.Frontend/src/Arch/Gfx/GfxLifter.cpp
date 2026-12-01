@@ -1345,7 +1345,11 @@ private:
                 instruction.execMask ? nullptr : FindOperand(instruction, OperandKind::Sdst);
             if (scalarDestination != nullptr)
             {
-                const IL::ValueId ballot = m_builder.Emit(m_module.types.U64(),
+                // The mask is as wide as the wave: typing it u64 on a wave32
+                // would declare Int64 for a value that never exceeds 32 bits, and
+                // the device then has to implement a truncation for nothing.
+                const IL::TypeId maskType = m_options.wave64 ? m_module.types.U64() : m_module.types.U32();
+                const IL::ValueId ballot = m_builder.Emit(maskType,
                                                           IL::Op::Intrinsic,
                                                           static_cast<std::uint16_t>(IL::IntrinsicId::WaveBallot),
                                                           {condition},
@@ -1356,10 +1360,7 @@ private:
                                                           true);
                 if (m_options.wave64)
                     return WriteSgpr64(*scalarDestination, ballot, instruction.pc);
-
-                const IL::ValueId low =
-                    m_builder.ConvertValue(m_module.types.U32(), IL::ConvertOp::Trunc, ballot, true);
-                return WriteDest(*scalarDestination, low, instruction.pc);
+                return WriteDest(*scalarDestination, ballot, instruction.pc);
             }
         }
 
