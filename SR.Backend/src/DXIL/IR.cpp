@@ -94,6 +94,12 @@ TypeId Instructions::ResultTypeOf(const InstructionData& data)
         return TypeId::Void;
     case InstructionId::Call:
         return data.resultType;
+    case InstructionId::Select:
+        // A select yields one of its arms, so its type is theirs - not the
+        // condition's. Taking it from the condition made a select over i32 arms an
+        // i1 value, and the mixed arms that followed were refused by LLVM as
+        // "zext i32 to i32".
+        return data.operands.size() < 2 ? TypeId::I1 : data.operands[1].type;
     case InstructionId::Gep:
         // A GEP yields the address it computes, so its type is the base pointer's.
         // Taking it from the field nobody sets made every GEP a void instruction,
