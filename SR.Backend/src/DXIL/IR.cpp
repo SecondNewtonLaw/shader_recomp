@@ -33,6 +33,8 @@ std::string_view TypeName(TypeId type)
         return "dx.types.Handle";
     case TypeId::Buffer:
         return "class.RWStructuredBuffer<unsigned int>";
+    case TypeId::SharedSlot:
+        return "i32";
     }
     return "void";
 }
@@ -91,6 +93,7 @@ TypeId Instructions::ResultTypeOf(const InstructionData& data)
     case InstructionId::Unreachable:
         return TypeId::Void;
     case InstructionId::Call:
+    case InstructionId::Gep:
         return data.resultType;
     default:
         return data.operands.empty() ? data.resultType : data.operands.front().type;

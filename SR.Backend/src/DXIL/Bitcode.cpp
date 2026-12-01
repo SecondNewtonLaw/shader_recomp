@@ -34,6 +34,9 @@ constexpr std::uint32_t mdValidatorMinor = 9;
 // kEnableRawAndStructuredBuffers (bit 4) when the test ABI's buffer is bound, and
 // the raw m_bInt64Ops bit (bit 20) when the module does 64-bit integer arithmetic.
 constexpr std::uint64_t kFlagRawAndStructuredBuffers = 0x10ull;
+
+// The address space groupshared storage lives in.
+constexpr unsigned kGroupsharedSpace = 3;
 constexpr std::uint64_t kFlagInt64Ops = 0x100000ull;
 
 
@@ -65,6 +68,7 @@ enum : unsigned
     kTypeCodeDouble = 4,
     kTypeCodeInteger = 7,
     kTypeCodePointer = 8,
+    kTypeCodeArray = 11,
     kTypeCodeStructName = 19,
     kTypeCodeStructNamed = 20,
     kTypeCodeFunction = 21,
@@ -157,6 +161,8 @@ enum class TypeKind : std::uint8_t
     // A named struct: DXIL names its handle type and the element type of a
     // structured buffer, and the resource metadata refers to both.
     Struct,
+    // The groupshared array: [count x element].
+    Array,
 };
 
 struct Type
@@ -164,6 +170,9 @@ struct Type
     TypeKind kind = TypeKind::Void;
     unsigned width = 0;                 // Integer
     unsigned pointee = 0;               // Pointer
+    unsigned space = 0;                 // Pointer address space
+    unsigned element = 0;               // Array element
+    unsigned count = 0;                 // Array length
     unsigned returns = 0;               // Function
     std::vector<unsigned> parameters;   // Function
     std::string name;                   // Struct
@@ -172,6 +181,7 @@ struct Type
     friend bool operator==(const Type& left, const Type& right)
     {
         return left.kind == right.kind && left.width == right.width && left.pointee == right.pointee &&
+               left.space == right.space && left.element == right.element && left.count == right.count &&
                left.returns == right.returns && left.parameters == right.parameters && left.name == right.name &&
                left.fields == right.fields;
     }
@@ -193,24 +203,38 @@ public:
 
     unsigned Scalar(TypeId id)
     {
+        Type type;
         switch (id)
         {
         case TypeId::Void:
-            return Add(Type{TypeKind::Void, 0, 0, 0, {}, {}, {}});
+            type.kind = TypeKind::Void;
+            break;
         case TypeId::I1:
-            return Add(Type{TypeKind::Integer, 1, 0, 0, {}, {}, {}});
+            type.kind = TypeKind::Integer;
+            type.width = 1;
+            break;
         case TypeId::I8:
-            return Add(Type{TypeKind::Integer, 8, 0, 0, {}, {}, {}});
+            type.kind = TypeKind::Integer;
+            type.width = 8;
+            break;
         case TypeId::I16:
-            return Add(Type{TypeKind::Integer, 16, 0, 0, {}, {}, {}});
+            type.kind = TypeKind::Integer;
+            type.width = 16;
+            break;
         case TypeId::I32:
-            return Add(Type{TypeKind::Integer, 32, 0, 0, {}, {}, {}});
+            type.kind = TypeKind::Integer;
+            type.width = 32;
+            break;
         case TypeId::I64:
-            return Add(Type{TypeKind::Integer, 64, 0, 0, {}, {}, {}});
+            type.kind = TypeKind::Integer;
+            type.width = 64;
+            break;
         case TypeId::F32:
-            return Add(Type{TypeKind::Float, 0, 0, 0, {}, {}, {}});
+            type.kind = TypeKind::Float;
+            break;
         case TypeId::F64:
-            return Add(Type{TypeKind::Double, 0, 0, 0, {}, {}, {}});
+            type.kind = TypeKind::Double;
+            break;
         case TypeId::Ptr:
             // A pointer without a stated pointee is never produced by the
             // lowering; i8 keeps the table total.
@@ -222,8 +246,11 @@ public:
         case TypeId::Buffer:
             // The element type the test ABI's buffer is declared over.
             return Struct("class.RWStructuredBuffer<unsigned int>", {Scalar(TypeId::I32)});
+        case TypeId::SharedSlot:
+            // A pointer into the groupshared array, which is address space 3.
+            return Pointer(Scalar(TypeId::I32), kGroupsharedSpace);
         }
-        return Scalar(TypeId::I32);
+        return Add(std::move(type));
     }
 
     unsigned Struct(std::string name, std::vector<unsigned> fields)
@@ -235,11 +262,21 @@ public:
         return Add(std::move(type));
     }
 
-    unsigned Pointer(unsigned pointee)
+    unsigned Pointer(unsigned pointee, unsigned space = 0)
     {
         Type type;
         type.kind = TypeKind::Pointer;
         type.pointee = pointee;
+        type.space = space;
+        return Add(std::move(type));
+    }
+
+    unsigned Array(unsigned element, unsigned count)
+    {
+        Type type;
+        type.kind = TypeKind::Array;
+        type.element = element;
+        type.count = count;
         return Add(std::move(type));
     }
 
@@ -335,7 +372,7 @@ private:
     {
         // Type 0 is void: the reader builds its table in the order written, and
         // every writer before this one has put void first.
-        m_types.Add(Type{TypeKind::Void, 0, 0, 0, {}, {}, {}});
+        m_types.Scalar(TypeId::Void);
 
         for (const auto& function : m_program.functions)
         {
@@ -786,7 +823,10 @@ private:
                 m_stream.Record(kTypeCodeDouble, {});
                 break;
             case TypeKind::Pointer:
-                m_stream.Record(kTypeCodePointer, {type.pointee, 0});
+                m_stream.Record(kTypeCodePointer, {type.pointee, type.space});
+                break;
+            case TypeKind::Array:
+                m_stream.Record(kTypeCodeArray, {type.count, type.element});
                 break;
             case TypeKind::Function:
             {

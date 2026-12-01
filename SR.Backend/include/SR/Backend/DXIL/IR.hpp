@@ -39,6 +39,8 @@ enum class TypeId : std::uint8_t
     // The element type the bound buffer is declared over, which the resource
     // metadata names.
     Buffer,
+    // A pointer into the groupshared array, which lives in address space 3.
+    SharedSlot,
 };
 
 enum class InstructionId : std::uint16_t
@@ -89,6 +91,8 @@ enum class InstructionId : std::uint16_t
     Select,
     Phi,
     Call,
+    // An address into the groupshared array: a base pointer and an element index.
+    Gep,
 };
 
 struct InstructionData;
