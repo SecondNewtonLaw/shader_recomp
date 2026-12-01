@@ -415,6 +415,44 @@ through `DxbcContainer::Parse` and `DxilReader`, and check that 6.6 maps to
 `0x00050066` and `0x106` while 69 is refused. Signing is exercised when `dxil.dll`
 is beside the test binary and skipped with `SR-DXIL-030` when it is not.
 
+#### Retargeting a console container
+
+`RetargetContainer(source, options)` takes an existing DXIL container instead of a
+module: it finds the part whose program header addresses an LLVM bitstream (the
+`DXIL` part when the payload is one, `STAT` when it is not), copies the bitcode with
+the target triple rewritten to `dxil-ms-dx` and the named metadata DXIL does not
+define dropped, rebuilds a PC container from the source's reflection parts, and
+signs it. `--retarget <out.dxil> <in.bin>` does the same from the command line.
+
+The copy is a bitstream pass, not a module reader: `SR.Backend/DXIL/Transcode.cpp`
+reads blocks and records - including abbreviated records and the block-info table
+that defines them - and writes them back as plain records, so every type, constant,
+instruction and `dx.*` metadata node survives untouched. Nothing in it interprets a
+type or an instruction, which is the point: a construct DXIL forbids is not silently
+dropped by a rewriter that does not understand it.
+
+The retail console compute shader in the corpus is the measurement. Before the
+retarget the validator reports, in this order, `Unknown target triple
+'dxil-ms-xb2'` and `Named metadata 'xbox.compiler.options' is unknown`. After it,
+both are gone and what remains is IR-level:
+
+| Refusal | What it means |
+|---|---|
+| `Instructions must be of an allowed type`, at `insertvalue { i32, i32, i32, i32 }` | DXIL forbids aggregate instructions; the console compiler built struct values inline |
+| `External function 'xbox.global_store_dword_with_cache' is not a DXIL function` | the module calls console-only intrinsics |
+
+So a container rewrite carries a console shader only when its IR is already standard
+DXIL. When it is not, the refusal names the instructions and the functions, and
+`SR-DXIL-031` carries the validator's full message rather than a summary. The
+`dxil-ms-xb2` module is therefore read and retargeted as far as a container can be,
+and the remaining work is IR rebuilding, not container plumbing.
+
+The transcoder is also checked against a module it did not write: dxc's own
+container, whose records are all abbreviated, retargets and reaches the validator's
+metadata load, which then refuses it for its declared validator version (`1.10`
+against a `1.9` validator) - proof that the types, constants, functions and metadata
+were copied faithfully, since the validator had to read them to say so.
+
 #### Reading a console DXIL container
 
 The same program header also appears in a console container, where the `DXIL` part

@@ -406,3 +406,90 @@ TEST_CASE("signing runs the container through the validator the runtime uses", "
     // Everything but the digest is untouched.
     REQUIRE(std::memcmp(signedBlob->data() + 20, blob->data() + 20, blob->size() - 20) == 0);
 }
+
+TEST_CASE("a PC container survives a retarget", "[dxil]")
+{
+    const auto module = LiftLoop();
+    if (!module)
+    {
+        SUCCEED("the loop fixture is not present or does not lift");
+        return;
+    }
+
+    const SR::Backend::DXIL::ContainerOptions options;
+    const auto blob = SR::Backend::DXIL::LowerToContainer(*module, options);
+    REQUIRE(blob.has_value());
+
+    const auto again = SR::Backend::DXIL::RetargetContainer(*blob, options);
+    if (!again)
+    {
+        INFO(SR::ToString(again.error()));
+        // Without dxil.dll nothing can be signed, and D3D12 would refuse the result
+        // either way.
+        REQUIRE(again.error().code == "SR-DXIL-030");
+        SUCCEED("dxil.dll is not available to retarget with");
+        return;
+    }
+
+    // The module already declared dxil-ms-dx, so the retarget is a copy: same parts,
+    // same program, a fresh digest.
+    const auto container = SR::Frontend::DxbcContainer::Parse(*again);
+    REQUIRE(container.has_value());
+    REQUIRE(container->Find("DXIL") != nullptr);
+    REQUIRE(again->size() == blob->size());
+
+    const std::size_t part = FindPart(*again, "DXIL");
+    REQUIRE(part != 0);
+    REQUIRE(ReadU32(*again, part + 8) == 0x00050060u);
+}
+
+TEST_CASE("retargeting a console container rewrites the triple and names what DXIL refuses", "[dxil]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    // The retail console compute shader: a DXIL container whose module is Xbox
+    // DXIL. Retargeting rewrites the triple and drops the Xbox named metadata, and
+    // then the validator states what is left - which is what says whether a
+    // container rewrite can carry this shader or whether its IR has to be rebuilt.
+    const auto bytes = ReadFile(std::filesystem::path(SR_CORPUS_ROOT) / "compiled" / "dxil" / "xbox" /
+                                "compute_partitioned_header.dxil");
+    if (bytes.empty())
+    {
+        SUCCEED("the console fixture is not present");
+        return;
+    }
+
+    const SR::Backend::DXIL::ContainerOptions options;
+    const auto retargeted = SR::Backend::DXIL::RetargetContainer(bytes, options);
+
+    if (!retargeted)
+    {
+        INFO(SR::ToString(retargeted.error()));
+
+        if (retargeted.error().code == "SR-DXIL-030")
+        {
+            SUCCEED("dxil.dll is not available to retarget with");
+            return;
+        }
+
+        // The validator refused the module. What it must not refuse any more is the
+        // container or the triple: the transcode is what removes those.
+        REQUIRE(retargeted.error().code == "SR-DXIL-031");
+        const std::string& message = retargeted.error().message;
+        REQUIRE(message.find("Unknown target triple") == std::string::npos);
+        REQUIRE(message.find("xbox.compiler.options") == std::string::npos);
+
+        // And what it does refuse is the console IR: aggregate instructions and
+        // external functions DXIL does not define.
+        REQUIRE(message.find("xbox.global_store") != std::string::npos);
+        REQUIRE(message.find("insertvalue") != std::string::npos);
+        return;
+    }
+
+    // If a validator ever accepts it, the container still has to be well formed.
+    const auto container = SR::Frontend::DxbcContainer::Parse(*retargeted);
+    REQUIRE(container.has_value());
+    REQUIRE(container->Find("DXIL") != nullptr);
+#endif
+}

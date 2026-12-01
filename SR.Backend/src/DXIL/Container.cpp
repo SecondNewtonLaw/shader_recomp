@@ -35,14 +35,6 @@ constexpr std::uint16_t kContainerMinor = 0;
 constexpr std::uint32_t kBitcodeOffset = 16;
 constexpr std::uint32_t kProgramHeaderSize = 24;
 
-void Append32(std::vector<std::uint8_t>& bytes, std::uint32_t value)
-{
-    bytes.push_back(static_cast<std::uint8_t>(value & 0xFF));
-    bytes.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
-    bytes.push_back(static_cast<std::uint8_t>((value >> 16) & 0xFF));
-    bytes.push_back(static_cast<std::uint8_t>((value >> 24) & 0xFF));
-}
-
 void Append16(std::vector<std::uint8_t>& bytes, std::uint16_t value)
 {
     bytes.push_back(static_cast<std::uint8_t>(value & 0xFF));
@@ -266,6 +258,14 @@ std::vector<std::uint8_t> BuildSignature()
 
 } // namespace
 
+void Append32(std::vector<std::uint8_t>& bytes, std::uint32_t value)
+{
+    bytes.push_back(static_cast<std::uint8_t>(value & 0xFF));
+    bytes.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
+    bytes.push_back(static_cast<std::uint8_t>((value >> 16) & 0xFF));
+    bytes.push_back(static_cast<std::uint8_t>((value >> 24) & 0xFF));
+}
+
 std::vector<std::uint8_t> AssembleContainer(const Program& program)
 {
     const std::vector<std::uint8_t> bitcode = WriteBitcode(program);
@@ -298,14 +298,24 @@ std::vector<std::uint8_t> AssembleContainer(const Program& program)
 
     // The parts dxc writes ahead of the program, in the same order. The statistics
     // and hash parts are not written: neither is validated.
-    std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> parts;
-    parts.emplace_back(FourCC("SFI0"), BuildFeatureInfo());
-    parts.emplace_back(FourCC("ISG1"), BuildSignature());
-    parts.emplace_back(FourCC("OSG1"), BuildSignature());
-    parts.emplace_back(FourCC("PSV0"), BuildPsv0(program));
-    parts.emplace_back(kPartFourCC, std::move(part));
+    std::vector<std::pair<std::string, std::vector<std::uint8_t>>> parts;
+    parts.emplace_back("SFI0", BuildFeatureInfo());
+    parts.emplace_back("ISG1", BuildSignature());
+    parts.emplace_back("OSG1", BuildSignature());
+    parts.emplace_back("PSV0", BuildPsv0(program));
+    parts.emplace_back("DXIL", std::move(part));
 
-    const std::uint32_t partCount = static_cast<std::uint32_t>(parts.size());
+    return AssembleParts(parts);
+}
+
+std::vector<std::uint8_t> AssembleParts(
+    const std::vector<std::pair<std::string, std::vector<std::uint8_t>>>& parts)
+{
+    const auto fourcc = [](const std::string& name) {
+        return name.size() == 4 ? FourCC(std::string_view(name)) : kPartFourCC;
+    };
+
+    const auto partCount = static_cast<std::uint32_t>(parts.size());
     const std::uint32_t headerSize = 32 + 4 * partCount;
 
     std::uint32_t containerSize = headerSize;
@@ -332,7 +342,7 @@ std::vector<std::uint8_t> AssembleContainer(const Program& program)
 
     for (const auto& entry : parts)
     {
-        Append32(container, entry.first);
+        Append32(container, fourcc(entry.first));
         Append32(container, static_cast<std::uint32_t>(entry.second.size()));
         container.insert(container.end(), entry.second.begin(), entry.second.end());
     }

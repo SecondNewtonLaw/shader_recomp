@@ -39,6 +39,7 @@ void PrintUsage()
               << "         --dxbc <output.dxil> (DXBC container for D3D12_SHADER_BYTECODE),\n"
               << "         --shader-model <60..68> (the shader model --dxbc declares),\n"
               << "         --sign (run --dxbc through dxil.dll, which D3D12 requires),\n"
+              << "         --retarget <output.dxil> (rewrite an existing container for PC and sign it),\n"
               << "         --gs-input <points|lines|lines-adj|triangles|triangles-adj>,\n"
               << "         --gs-output <points|line-strip|triangle-strip>, --gs-vertices <n>,\n"
               << "         --gs-output-registers <n>, --image-format <r32ui>,\n"
@@ -90,6 +91,7 @@ int main(int argc, char** argv)
     std::string stageName;
     std::string dxilOutput;
     std::string dxbcOutput;
+    std::string retargetOutput;
     std::uint32_t dxilShaderModel = 60;
     bool signContainer = false;
     bool inspect = false;
@@ -300,6 +302,12 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (argument == "--retarget" && i + 1 < argc)
+        {
+            retargetOutput = argv[++i];
+            continue;
+        }
+
         if (argument == "--sign")
         {
             signContainer = true;
@@ -354,6 +362,26 @@ int main(int argc, char** argv)
     {
         std::cerr << "cannot open '" << input << "'\n";
         return 1;
+    }
+
+    if (!retargetOutput.empty())
+    {
+        // Nothing is lifted: the source module already holds the program, and only
+        // its triple and container are replaced.
+        const SR::Backend::DXIL::ContainerOptions options;
+        const auto retargeted = SR::Backend::DXIL::RetargetContainer(bytes, options);
+        if (!retargeted)
+        {
+            std::cerr << SR::ToString(retargeted.error()) << '\n';
+            return 1;
+        }
+
+        std::ofstream out(retargetOutput, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(retargeted->data()),
+                  static_cast<std::streamsize>(retargeted->size()));
+        std::cout << "wrote " << retargetOutput << ": " << retargeted->size()
+                  << " bytes of retargeted DXIL container\n";
+        return 0;
     }
 
     SR::Frontend::MasterReader reader;

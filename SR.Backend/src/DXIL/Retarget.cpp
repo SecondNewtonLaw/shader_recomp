@@ -1,0 +1,169 @@
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "Container.hpp"
+#include "Transcode.hpp"
+#include "SR/Backend/DXIL/Lower.hpp"
+
+namespace SR::Backend::DXIL {
+namespace {
+
+std::uint32_t ReadU32(std::span<const std::uint8_t> bytes, std::size_t offset)
+{
+    std::uint32_t value = 0;
+    if (offset + 4 > bytes.size())
+        return 0;
+    std::memcpy(&value, bytes.data() + offset, sizeof(value));
+    return value;
+}
+
+struct Part
+{
+    std::string fourcc;
+    std::vector<std::uint8_t> body;
+};
+
+// A DXBC container is a header, a table of part offsets, and the parts.
+std::vector<Part> ReadParts(std::span<const std::uint8_t> bytes)
+{
+    std::vector<Part> parts;
+    if (bytes.size() < 32 || ReadU32(bytes, 0) != 0x43425844u) // "DXBC"
+        return parts;
+
+    const std::uint32_t count = ReadU32(bytes, 28);
+    const std::uint32_t total = ReadU32(bytes, 24);
+    if (total > bytes.size() || count > 32)
+        return parts;
+
+    for (std::uint32_t index = 0; index < count; ++index)
+    {
+        const std::uint32_t offset = ReadU32(bytes, 32 + 4 * index);
+        if (offset + 8 > bytes.size())
+            return {};
+        const std::uint32_t size = ReadU32(bytes, offset + 4);
+        if (offset + 8ull + size > bytes.size())
+            return {};
+
+        Part part;
+        part.fourcc.assign(reinterpret_cast<const char*>(bytes.data() + offset), 4);
+        part.body.assign(bytes.begin() + offset + 8, bytes.begin() + offset + 8 + size);
+        parts.push_back(std::move(part));
+    }
+
+    return parts;
+}
+
+// The program header a DXIL part starts with.
+struct ProgramHeader
+{
+    std::uint32_t programVersion = 0;
+    std::uint32_t dxilVersion = 0;
+    std::uint32_t bitcodeOffset = 0;
+    std::uint32_t bitcodeSize = 0;
+};
+
+ProgramHeader ReadProgramHeader(std::span<const std::uint8_t> body)
+{
+    ProgramHeader header;
+    if (body.size() < 24 || ReadU32(body, 8) != 0x4c495844u) // "DXIL"
+        return header;
+    header.programVersion = ReadU32(body, 0);
+    header.dxilVersion = ReadU32(body, 12);
+    header.bitcodeOffset = ReadU32(body, 16);
+    header.bitcodeSize = ReadU32(body, 20);
+    return header;
+}
+
+bool IsBitcode(std::span<const std::uint8_t> bytes)
+{
+    return bytes.size() >= 4 && ReadU32(bytes, 0) == 0xDEC04342u;
+}
+
+} // namespace
+
+Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8_t>& source,
+                                                    const ContainerOptions& options)
+{
+    const std::vector<Part> parts = ReadParts(source);
+    if (parts.empty())
+        return std::unexpected(
+            Diagnostic::Error("SR-DXIL-043", "the source is not a DXBC container", 0));
+
+    // The program part is the one whose header addresses an LLVM bitstream. A
+    // console container keeps an XDAT block in DXIL and repeats the program in
+    // STAT, so both are candidates and the payload decides.
+    const Part* program = nullptr;
+    ProgramHeader header;
+    for (const char* name : {"DXIL", "STAT"})
+    {
+        for (const Part& part : parts)
+        {
+            if (part.fourcc != name)
+                continue;
+            const ProgramHeader candidate = ReadProgramHeader(part.body);
+            if (candidate.bitcodeOffset < 16 || candidate.bitcodeSize == 0)
+                continue;
+            const std::size_t start = 8 + candidate.bitcodeOffset;
+            if (start + candidate.bitcodeSize > part.body.size())
+                continue;
+            if (!IsBitcode(std::span<const std::uint8_t>(part.body).subspan(start, candidate.bitcodeSize)))
+                continue;
+
+            program = &part;
+            header = candidate;
+            break;
+        }
+        if (program != nullptr)
+            break;
+    }
+
+    if (program == nullptr)
+        return std::unexpected(
+            Diagnostic::Error("SR-DXIL-044", "the container has no part holding DXIL bitcode", 0));
+
+    // The module keeps everything it says about itself; only the triple and the
+    // named metadata DXIL does not define are touched.
+    const auto bitcode = std::span<const std::uint8_t>(program->body)
+                             .subspan(8 + header.bitcodeOffset, header.bitcodeSize);
+    const auto retargeted = TranscodeModule(bitcode, TranscodeOptions{});
+    if (!retargeted)
+        return std::unexpected(retargeted.error());
+
+    // A PC container: the reflection parts the source carried, then the program
+    // with its bitcode. XDAT lives inside the old program part, so it does not
+    // survive; STAT repeats a declaration-only module and is not carried over.
+    std::vector<std::pair<std::string, std::vector<std::uint8_t>>> kept;
+    for (const Part& part : parts)
+    {
+        if (part.fourcc == "SFI0" || part.fourcc == "ISG1" || part.fourcc == "OSG1" || part.fourcc == "PSV0")
+            kept.emplace_back(part.fourcc, part.body);
+    }
+
+    std::vector<std::uint8_t> programPart;
+    Append32(programPart, header.programVersion);
+    Append32(programPart, 0); // SizeInUint32, patched below
+    Append32(programPart, 0x4c495844u); // "DXIL"
+    Append32(programPart, header.dxilVersion);
+    Append32(programPart, 16);
+    Append32(programPart, static_cast<std::uint32_t>(retargeted->size()));
+    programPart.insert(programPart.end(), retargeted->begin(), retargeted->end());
+    while (programPart.size() % 4 != 0)
+        programPart.push_back(0);
+
+    const auto words = static_cast<std::uint32_t>(programPart.size() / 4);
+    programPart[4] = static_cast<std::uint8_t>(words & 0xFF);
+    programPart[5] = static_cast<std::uint8_t>((words >> 8) & 0xFF);
+    programPart[6] = static_cast<std::uint8_t>((words >> 16) & 0xFF);
+    programPart[7] = static_cast<std::uint8_t>((words >> 24) & 0xFF);
+    kept.emplace_back("DXIL", std::move(programPart));
+
+    (void)options; // the module states its own entry point and shader model
+    return SignContainer(AssembleParts(kept));
+}
+
+} // namespace SR::Backend::DXIL
