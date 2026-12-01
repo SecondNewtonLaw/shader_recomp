@@ -353,9 +353,9 @@ for that fixture assembles with `llvm-as` (exit 0) and round-trips through
 
 `LowerToContainer(module, options)` returns the blob D3D12 takes as
 `D3D12_SHADER_BYTECODE`; `--dxbc <out.dxil>` writes the same bytes. The container is
-`DxilContainerHeader` (fourcc `DXBC`, MD5 of the container with the digest excluded,
-version 1.0, size, part table) followed by one `DXIL` part holding a
-`DxilProgramHeader` and the bitcode:
+`DxilContainerHeader` (fourcc `DXBC`, a 16-byte digest, version 1.0, size, part
+table) followed by the parts dxc writes, in its order - `SFI0`, `ISG1`, `OSG1`,
+`PSV0`, `DXIL` - where the `DXIL` part holds a `DxilProgramHeader` and the bitcode:
 
 | Field | Value |
 |---|---|
@@ -369,27 +369,46 @@ The bitcode is written in process by `SR.Backend/DXIL/Bitcode.cpp`, in the diale
 DXIL container carries: LLVM 3.7's, with module version 1 (relative value ids), the
 type block and typed pointers. Nothing shells out to `dxc` or `llvm-as`. Every
 record is an `UNABBREV_RECORD`, so no abbreviation table has to be reproduced. The
-module declares `dxil-pc-shadermodel6.<minor>-compute`, and the metadata the runtime
-checks: `dx.version` (1.<minor>), `dx.valver` (1.0), `dx.shaderModel`, and
-`dx.entryPoints` as `!{void ()* @entry, !"entry", null, null, !{i32 4, numthreads}}`.
+module declares the triple `dxil-ms-dx` and the metadata the validator checks:
+`dx.version`, `dx.valver`, `dx.shaderModel`, and `dx.entryPoints` as
+`!{void ()* @entry, !"entry", null, null, !{i32 4, numthreads}}`. A `dx.op` call
+states its opcode as the first argument, and the validator reads the number rather
+than the callee's name: `threadId` is 93.
 
-The shader model is a declaration, so the mapping is direct: `shaderModel` 60..68
-becomes DXIL 1.0..1.8, and anything outside that range is refused with
-`SR-DXIL-020` rather than clamped, because clamping would claim the module is older
-than its metadata says. `SR-DXIL-001` refuses a non-compute stage: the signature and
-resource metadata for the other stages is not written.
+Three of these were established by measurement, not by reading a specification:
 
-What the container does not carry yet is the reflection and validation data the
-runtime reads before it looks at the module: `PSV0` (the pipeline state validation
-record, which is where the resource bindings and the entry point name live), `SFI0`,
-`ISG1`/`OSG1` and `STAT`. Those belong with resource lowering, because `PSV0` is the
-table the bindings are written into. Until they land the blob is structurally a DXIL
-container and its bitcode reads back through an independent LLVM reader, but the
-runtime has no pipeline state validation record to accept.
+- **The triple.** `dxil.dll` answers "Unknown target triple
+  'dxil-pc-shadermodel6.0-compute'" for the form the LLVM directx target emits, so
+  the module declares `dxil-ms-dx`, which is what dxc writes too.
+- **The validator version picks the `PSV0` shape.** The validator refuses a
+  container whose `PSV0` disagrees with the module: `dx.valver` 1.0 expects the
+  24-byte record, 1.4 through 1.9 the 36-byte one, and 1.10 the 56-byte one that
+  carries the thread group size and the entry name. The emitter declares 1.9 and
+  writes the 36-byte record, because 1.9 is the newest validator in circulation
+  here; a module declaring 1.10 is refused by it, as dxc's own output is.
+- **The header digest is a signature, not a checksum.** D3D12 refuses a container
+  whose digest is zero ("unsigned") and one whose digest does not match
+  ("corrupt"), and no MD5 of any range of the container reproduces it. `dxc -Vd`,
+  which skips validation, leaves the field zero, and running a container through
+  the validator fills it in. So `SignContainer` (and `--sign`) loads `dxil.dll` and
+  calls its validator in process - no compiler and no spawned process - and
+  returns the signed bytes; a refusal comes back as `SR-DXIL-031` carrying the
+  validator's own message.
 
-The tests assert the container fields, read the blob back through
-`DxbcContainer::Parse` and `DxilReader`, and check that 6.6 maps to `0x00050066` and
-`0x106` while 69 is refused.
+What the container does not carry yet is the rest of the reflection data: `STAT`
+and the shader hash part. `PSV0` states the stage and the signature counts; the
+thread group size and the entry name live in `!dx.entryPoints`, which is where the
+module states them for this record revision.
+
+Verified end to end on the software adapter: `dxil.dll` validates the container
+with no diagnostics, and `D3D12CreateComputePipelineState` on WARP loads the signed
+blob (`hr=0`). The unsigned container is refused, which is what the signature is
+for. The shader is not executed - only the pipeline state is created.
+
+The tests assert the container fields, the exact `PSV0` record, read the blob back
+through `DxbcContainer::Parse` and `DxilReader`, and check that 6.6 maps to
+`0x00050066` and `0x106` while 69 is refused. Signing is exercised when `dxil.dll`
+is beside the test binary and skipped with `SR-DXIL-030` when it is not.
 
 #### Reading a console DXIL container
 

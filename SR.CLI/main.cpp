@@ -38,6 +38,7 @@ void PrintUsage()
               << "         --dxil <output.ll> (LLVM IR text with DXIL metadata),\n"
               << "         --dxbc <output.dxil> (DXBC container for D3D12_SHADER_BYTECODE),\n"
               << "         --shader-model <60..68> (the shader model --dxbc declares),\n"
+              << "         --sign (run --dxbc through dxil.dll, which D3D12 requires),\n"
               << "         --gs-input <points|lines|lines-adj|triangles|triangles-adj>,\n"
               << "         --gs-output <points|line-strip|triangle-strip>, --gs-vertices <n>,\n"
               << "         --gs-output-registers <n>, --image-format <r32ui>,\n"
@@ -90,6 +91,7 @@ int main(int argc, char** argv)
     std::string dxilOutput;
     std::string dxbcOutput;
     std::uint32_t dxilShaderModel = 60;
+    bool signContainer = false;
     bool inspect = false;
     bool recompile = false;
     bool dumpIl = false;
@@ -298,6 +300,12 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (argument == "--sign")
+        {
+            signContainer = true;
+            continue;
+        }
+
         if (argument == "--shader-model" && i + 1 < argc)
         {
             dxilShaderModel = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
@@ -432,9 +440,22 @@ int main(int argc, char** argv)
             std::cerr << SR::ToString(blob.error()) << '\n';
             return 1;
         }
+        std::vector<std::uint8_t> bytes = *blob;
+        if (signContainer)
+        {
+            const auto signedBytes = SR::Backend::DXIL::SignContainer(bytes);
+            if (!signedBytes)
+            {
+                std::cerr << SR::ToString(signedBytes.error()) << '\n';
+                return 1;
+            }
+            bytes = *signedBytes;
+        }
+
         std::ofstream out(dxbcOutput, std::ios::binary);
-        out.write(reinterpret_cast<const char*>(blob->data()), static_cast<std::streamsize>(blob->size()));
-        std::cout << "wrote " << dxbcOutput << ": " << blob->size() << " bytes of DXIL container\n";
+        out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        std::cout << "wrote " << dxbcOutput << ": " << bytes.size() << " bytes of DXIL container"
+                  << (signContainer ? " (signed)" : "") << '\n';
         return 0;
     }
 

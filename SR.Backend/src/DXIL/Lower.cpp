@@ -12,6 +12,10 @@
 namespace SR::Backend::DXIL {
 namespace {
 
+// DXIL's intrinsic opcodes, from DxilOperations.cpp. A call states the opcode as
+// its first argument, and the validator checks it against the callee.
+constexpr std::uint32_t kThreadIdOpcode = 93;
+
 Diagnostic MakeError(std::string code, std::string message, std::uint32_t offset)
 {
     return Diagnostic::Error(std::move(code), std::move(message), offset);
@@ -188,6 +192,9 @@ public:
 
         const IL::Function& source = m_module.functions.front();
         m_function = m_program.AddFunction("main", TypeId::Void);
+        // The thread group size is the module's, and both the metadata and the
+        // pipeline state validation record state it.
+        m_program.workgroupSize = m_module.executionModes.workgroupSize;
 
         // One DXIL block per IL block; the entry block already exists.
         for (std::size_t index = 1; index < source.blocks.size(); ++index)
@@ -425,10 +432,13 @@ private:
                 return std::unexpected(MakeError("SR-DXIL-009", "special register is not modelled", 0));
             }
 
+            // A dx.op call states its opcode as the first operand, and the
+            // validator reads that number rather than the callee's name:
+            // threadId is opcode 93, and the component follows it.
             Push(instruction,
                  Instructions::Call("dx.op.threadId.i32",
                                     TypeId::I32,
-                                    Value::ConstantInt(1, TypeId::I32),
+                                    Value::ConstantInt(kThreadIdOpcode, TypeId::I32),
                                     Value::ConstantInt(component, TypeId::I32)));
             return {};
         }

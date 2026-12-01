@@ -23,6 +23,12 @@ namespace {
 
 constexpr std::uint32_t kBitcodeMagic = 0xDEC04342u; // 'B', 'C', 0xC0, 0xDE
 
+// The validator version the module declares. It is the minor of dx.valver, and it
+// has to be old enough for the validators in circulation (1.9 is the newest seen
+// here) and new enough for the pipeline state validation record we emit, which
+// grew with the third revision.
+constexpr std::uint32_t mdValidatorMinor = 9;
+
 enum : unsigned
 {
     kEndBlock = 0,
@@ -483,6 +489,11 @@ private:
         AddConstant(Value::ConstantInt(4, TypeId::I32));
         AddConstant(Value::ConstantInt(6, TypeId::I32));
         AddConstant(Value::ConstantInt(m_program.shaderModelMinor, TypeId::I32));
+        AddConstant(Value::ConstantInt(mdValidatorMinor, TypeId::I32));
+        // The metadata names the thread group size, so its values have to exist in
+        // the pool before the metadata is built.
+        for (const std::uint32_t extent : m_program.workgroupSize)
+            AddConstant(Value::ConstantInt(extent, TypeId::I32));
 
         // Value ids: the functions come first, then the constants, exactly the
         // order the reader appends them to its value list.
@@ -668,10 +679,23 @@ private:
         const unsigned mdShaderModel = AddNode({Operand(mdStage), Operand(mdSix), Operand(mdMinor)});
 
         const unsigned mdOne = AddValue(TypeId::I32, one);
+        // dx.version follows the shader model; dx.valver states the validator the
+        // module needs. They are separate: the validator picks the pipeline state
+        // validation record's shape from the validator version, so declaring 1.0
+        // would demand the older, smaller record.
         const unsigned mdVersion = AddNode({Operand(mdOne), Operand(mdMinor)});
+        const unsigned mdValver = AddNode({Operand(mdOne), Operand(mdValidatorMinor)});
 
         const unsigned mdFour = AddValue(TypeId::I32, four);
-        const unsigned mdThreads = AddNode({Operand(mdOne), Operand(mdOne), Operand(mdOne)});
+        // The thread group size the entry point declares, one node operand per
+        // dimension.
+        std::vector<unsigned> threads;
+        for (const std::uint32_t extent : m_program.workgroupSize)
+        {
+            const unsigned value = AddValue(TypeId::I32, Value::ConstantInt(extent, TypeId::I32));
+            threads.push_back(Operand(value));
+        }
+        const unsigned mdThreads = AddNode(std::move(threads));
         const unsigned mdProperties = AddNode({Operand(mdFour), Operand(mdThreads)});
 
         // The entry point names the function itself, so its value id is the
@@ -698,7 +722,7 @@ private:
             AddNode({Operand(mdEntryFunction), Operand(mdEntryName), 0, 0, Operand(mdProperties)});
 
         m_namedMetadata.push_back({"dx.version", {mdVersion}});
-        m_namedMetadata.push_back({"dx.valver", {mdVersion}});
+        m_namedMetadata.push_back({"dx.valver", {mdValver}});
         m_namedMetadata.push_back({"dx.shaderModel", {mdShaderModel}});
         m_namedMetadata.push_back({"dx.entryPoints", {mdEntryPoint}});
     }

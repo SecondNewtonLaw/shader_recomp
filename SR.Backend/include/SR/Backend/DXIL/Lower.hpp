@@ -31,4 +31,13 @@ struct ContainerOptions
 [[nodiscard]] Result<std::vector<std::uint8_t>> LowerToContainer(const IL::Module& module,
                                                                  const ContainerOptions& options);
 
+// D3D12 refuses a container whose header digest it did not see written: a zero
+// digest is reported as an unsigned shader and any other mismatch as a corrupt
+// one. The digest is written by dxil.dll, the validator the runtime ships with, so
+// this runs the container through that validator and returns the signed bytes.
+// The library is loaded and called in process; nothing is spawned. A container
+// that the validator refuses comes back as SR-DXIL-031 carrying its message, and a
+// missing dxil.dll as SR-DXIL-030.
+[[nodiscard]] Result<std::vector<std::uint8_t>> SignContainer(const std::vector<std::uint8_t>& container);
+
 } // namespace SR::Backend::DXIL

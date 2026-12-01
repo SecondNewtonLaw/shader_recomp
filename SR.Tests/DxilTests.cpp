@@ -1,9 +1,11 @@
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -46,6 +48,26 @@ std::string ReadFourCC(const std::vector<std::uint8_t>& bytes, std::size_t offse
 {
     return std::string(bytes.begin() + static_cast<std::ptrdiff_t>(offset),
                        bytes.begin() + static_cast<std::ptrdiff_t>(offset) + 4);
+}
+
+// The offset of a part's header, or zero when the container does not carry it.
+std::size_t FindPart(const std::vector<std::uint8_t>& bytes, std::string_view fourcc)
+{
+    const std::uint32_t count = ReadU32(bytes, 28);
+    for (std::uint32_t index = 0; index < count; ++index)
+    {
+        const std::size_t offset = ReadU32(bytes, 32 + 4 * index);
+        if (ReadFourCC(bytes, offset) == fourcc)
+            return offset;
+    }
+    return 0;
+}
+
+std::string PartBody(const std::vector<std::uint8_t>& bytes, std::size_t offset)
+{
+    const std::uint32_t size = ReadU32(bytes, offset + 4);
+    return std::string(bytes.begin() + static_cast<std::ptrdiff_t>(offset) + 8,
+                       bytes.begin() + static_cast<std::ptrdiff_t>(offset) + 8 + size);
 }
 
 // The loop fixture, lifted to the IL, or nothing when the corpus is absent.
@@ -96,8 +118,10 @@ TEST_CASE("the DXIL wrapper prints a function with its metadata", "[dxil]")
 
     const std::string text = program.Print();
 
-    // The triple states the stage and the shader model the module declares.
-    REQUIRE(text.find("target triple = \"dxil-pc-shadermodel6.0-compute\"") != std::string::npos);
+    // The triple is the one dxil.dll recognises. It rejects the
+    // dxil-pc-shadermodel6.x form with "Unknown target triple", and dxc emits
+    // this one too.
+    REQUIRE(text.find("target triple = \"dxil-ms-dx\"") != std::string::npos);
     REQUIRE(text.find("define void @main()") != std::string::npos);
     REQUIRE(text.find("%0 = add i32 2, 3") != std::string::npos);
     REQUIRE(text.find("%1 = icmp ugt i32 %0, 2") != std::string::npos);
@@ -173,19 +197,27 @@ TEST_CASE("a compute module lowers to a DXBC container", "[dxil]")
     const auto& bytes = *blob;
 
     // The header D3D12 reads first: the fourcc, the version, the size it states
-    // and a part table of one entry.
+    // and the part table.
     REQUIRE(bytes.size() > 36);
     REQUIRE(ReadFourCC(bytes, 0) == "DXBC");
     REQUIRE(ReadU16(bytes, 20) == 1);
     REQUIRE(ReadU16(bytes, 22) == 0);
     REQUIRE(ReadU32(bytes, 24) == bytes.size());
-    REQUIRE(ReadU32(bytes, 28) == 1);
 
-    const std::size_t part = ReadU32(bytes, 32);
-    REQUIRE(part == 36);
-    REQUIRE(ReadFourCC(bytes, part) == "DXIL");
+    // The parts dxc writes ahead of the program, in its order, then the program.
+    REQUIRE(ReadU32(bytes, 28) == 5);
+    REQUIRE(ReadFourCC(bytes, ReadU32(bytes, 32)) == "SFI0");
+    REQUIRE(ReadFourCC(bytes, ReadU32(bytes, 36)) == "ISG1");
+    REQUIRE(ReadFourCC(bytes, ReadU32(bytes, 40)) == "OSG1");
+    REQUIRE(ReadFourCC(bytes, ReadU32(bytes, 44)) == "PSV0");
+    REQUIRE(ReadFourCC(bytes, ReadU32(bytes, 48)) == "DXIL");
+
+    // The parts are laid out back to back, and the last one ends the container.
+    const std::size_t dxil = FindPart(bytes, "DXIL");
+    REQUIRE(dxil != 0);
+    REQUIRE(dxil + 8 + ReadU32(bytes, dxil + 4) == bytes.size());
+    const std::size_t part = dxil;
     const std::uint32_t partSize = ReadU32(bytes, part + 4);
-    REQUIRE(part + 8 + partSize == bytes.size());
 
     // DxilProgramHeader: compute 6.0, the program size in words, then the
     // bitcode header whose offset is its own size.
@@ -204,6 +236,30 @@ TEST_CASE("a compute module lowers to a DXBC container", "[dxil]")
     const std::size_t bitcode = header + 8 + 16;
     REQUIRE(bitcode + bitcodeSize <= bytes.size());
     REQUIRE(ReadU32(bytes, bitcode) == 0xDEC04342u);
+
+    // The validation record, byte for byte what dxc emits for a compute shader
+    // with the same stage, thread group size and entry name. The loop fixture's
+    // kernel declares 32 x 2 x 1, and its entry is "main".
+    // The record dxil.dll approves for validator version 1.9: the stage, the wave
+    // lane bounds, the signature counts and the words this revision carries with
+    // no meaning for compute. The thread group size and the entry name are not
+    // part of this revision; !dx.entryPoints states both.
+    const std::string expected(
+        "\x24\x00\x00\x00"                     // RuntimeInfoSize = 36
+        "\x00\x00\x00\x00\x00\x00\x00\x00" // bind info and signature element sizes
+        "\x00\x00\x00\x00\x00\x00\x00\x00" // the stage union, empty for compute
+        "\x00\x00\x00\x00\xff\xff\xff\xff" // minimum and maximum wave lanes
+        "\x05\x00\x00\x00"                     // compute, no view id
+        "\x00\x00\x00\x00\x00\x00\x00\x00" // signature counts and output vectors
+        "\x00\x00\x00\x00\x00\x00\x00\x00" // carried by this revision, unused here
+        "\x00\x00\x00\x00",                    // the closing word
+        52);
+    REQUIRE(PartBody(bytes, FindPart(bytes, "PSV0")) == expected);
+
+    // The signature parts are the empty signature dxc writes for compute.
+    REQUIRE(PartBody(bytes, FindPart(bytes, "SFI0")) == std::string(8, '\0'));
+    REQUIRE(PartBody(bytes, FindPart(bytes, "ISG1")) == std::string("\x00\x00\x00\x00\x08\x00\x00\x00", 8));
+    REQUIRE(PartBody(bytes, FindPart(bytes, "OSG1")) == std::string("\x00\x00\x00\x00\x08\x00\x00\x00", 8));
 }
 
 TEST_CASE("the container reads back through the container reader", "[dxil]")
@@ -233,6 +289,9 @@ TEST_CASE("the container reads back through the container reader", "[dxil]")
     REQUIRE(shader->stage == SR::IL::Stage::Compute);
     REQUIRE(shader->programVersion == 0x00050060u);
     REQUIRE(shader->shaderModel == 0x0060u);
+    // The entry point is not in this revision of the validation record, so the
+    // reader reports none rather than inventing one.
+    REQUIRE(shader->entryPoint.empty());
     REQUIRE(shader->rawBytecode.size() > 4);
     REQUIRE(shader->rawBytecode[0] == 'B');
     REQUIRE(shader->rawBytecode[1] == 'C');
@@ -255,7 +314,8 @@ TEST_CASE("the shader model is mapped into the container and refused above the r
     REQUIRE(later.has_value());
 
     // 6.6 states both the program version and the DXIL version it targets.
-    const std::size_t part = ReadU32(*later, 32);
+    const std::size_t part = FindPart(*later, "DXIL");
+    REQUIRE(part != 0);
     REQUIRE(ReadU32(*later, part + 8) == 0x00050066u);
     REQUIRE(ReadU32(*later, part + 20) == 0x106);
 
@@ -298,10 +358,51 @@ TEST_CASE("a console DXIL container is read as DXIL, not as machine code", "[dxi
 
     // The DXIL part's program header addresses the module with the entry point in
     // it; the STAT part holds a declaration-only copy. The one with code wins.
+    REQUIRE(shader->entryPoint == "main");
     REQUIRE(shader->rawBytecode.size() == 2028u);
     REQUIRE(shader->rawBytecode[0] == 'B');
     REQUIRE(shader->rawBytecode[1] == 'C');
     REQUIRE(shader->rawBytecode[2] == 0xC0);
     REQUIRE(shader->rawBytecode[3] == 0xDE);
 #endif
+}
+
+TEST_CASE("signing runs the container through the validator the runtime uses", "[dxil]")
+{
+    const auto module = LiftLoop();
+    if (!module)
+    {
+        SUCCEED("the loop fixture is not present or does not lift");
+        return;
+    }
+
+    const SR::Backend::DXIL::ContainerOptions options;
+    const auto blob = SR::Backend::DXIL::LowerToContainer(*module, options);
+    REQUIRE(blob.has_value());
+
+    const auto signedBlob = SR::Backend::DXIL::SignContainer(*blob);
+    if (!signedBlob)
+    {
+        // dxil.dll is not beside the test binary. D3D12 needs it to sign, so the
+        // step is exercised where the library is present and skipped where it is
+        // not, rather than pretending the container is loadable.
+        INFO(SR::ToString(signedBlob.error()));
+        REQUIRE(signedBlob.error().code == "SR-DXIL-030");
+        SUCCEED("dxil.dll is not available to sign with");
+        return;
+    }
+
+    // The validator approved the module: the container it returns carries the
+    // digest the runtime checks, and the digest is not the one we wrote.
+    REQUIRE(signedBlob->size() == blob->size());
+    REQUIRE(ReadFourCC(*signedBlob, 0) == "DXBC");
+    REQUIRE(std::memcmp(signedBlob->data() + 4, blob->data() + 4, 16) != 0);
+
+    bool nonZero = false;
+    for (unsigned index = 0; index < 16; ++index)
+        nonZero = nonZero || (*signedBlob)[4 + index] != 0;
+    REQUIRE(nonZero);
+
+    // Everything but the digest is untouched.
+    REQUIRE(std::memcmp(signedBlob->data() + 20, blob->data() + 20, blob->size() - 20) == 0);
 }

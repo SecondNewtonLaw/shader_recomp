@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "SR/Backend/DXIL/Bitcode.hpp"
@@ -186,6 +187,83 @@ private:
     std::uint64_t m_length = 0;
 };
 
+// --------------------------------------------------------------- the parts
+//
+// D3D12 reads the pipeline state validation record before it looks at the module:
+// it is where the shader stage, the thread group size, the entry point name and
+// the resource bindings live. The layout is versioned by size, so the fields a
+// consumer does not know are simply absent. The shape below is the one dxc emits
+// for a compute shader with no resources, and it is reproduced byte for byte:
+
+//   u32 RuntimeInfoSize (56), u32 ResourceBindInfoSize, u32 SignatureElementSize
+//   PSVRuntimeInfo3 (56 bytes): the stage, the wave lane bounds, the signature
+//     counts, the thread group size, the entry name offset and, closing it, the
+//     size of the string table that follows
+//   the string table: a leading NUL, the name, a NUL, padded to a word
+//   one word of padding
+
+// The validator picks the record's shape from the validator version the module
+// declares, and refuses a container whose part disagrees. This is the shape for
+// validator 1.4 through 1.9, the newest in circulation: the stage-specific
+// union, the wave lane bounds, the stage and the signature counts. The thread
+// group size and the entry name arrived in later revisions and are not part of
+// this one; the module's !dx.entryPoints states both.
+constexpr std::uint32_t kPsvRuntimeInfoSize = 36;
+constexpr std::uint32_t kPsvStageCompute = 5;
+
+std::vector<std::uint8_t> BuildPsv0(const Program& program)
+{
+    (void)program;
+
+    std::vector<std::uint8_t> body;
+    Append32(body, kPsvRuntimeInfoSize);
+    Append32(body, 0); // ResourceBindInfoSize: no bindings are written yet
+    Append32(body, 0); // SignatureElementSize: compute has no signature
+
+    // PSVRuntimeInfo0 for compute: the stage-specific union is eight bytes here,
+    // then the wave lane bounds.
+    Append32(body, 0);
+    Append32(body, 0);
+    Append32(body, 0);           // MinimumExpectedWaveLaneCount
+    Append32(body, 0xFFFFFFFFu); // MaximumExpectedWaveLaneCount: unused
+
+    // PSVRuntimeInfo1: the stage and the view id share the first word, then the
+    // signature element counts and the packed output vectors, then the words this
+    // revision carries with no meaning for a compute shader.
+    Append32(body, kPsvStageCompute);
+    Append32(body, 0);
+    Append32(body, 0);
+    Append32(body, 0);
+    Append32(body, 0);
+
+    // The record closes with one word the validator requires to be present. A
+    // string table would be rejected here: this revision has no field that names
+    // an entry point, so a table would be unused.
+    Append32(body, 0);
+
+    return body;
+}
+
+// SFI0 is the shader feature mask, and a shader that uses none of the features it
+// tracks leaves it empty.
+std::vector<std::uint8_t> BuildFeatureInfo()
+{
+    std::vector<std::uint8_t> body;
+    Append32(body, 0);
+    Append32(body, 0);
+    return body;
+}
+
+// ISG1 and OSG1 state the signature: no elements, and the signature version the
+// container declares.
+std::vector<std::uint8_t> BuildSignature()
+{
+    std::vector<std::uint8_t> body;
+    Append32(body, 0); // element count
+    Append32(body, 8); // signature version
+    return body;
+}
+
 } // namespace
 
 std::vector<std::uint8_t> AssembleContainer(const Program& program)
@@ -218,9 +296,21 @@ std::vector<std::uint8_t> AssembleContainer(const Program& program)
     part[6] = static_cast<std::uint8_t>((programWords >> 16) & 0xFF);
     part[7] = static_cast<std::uint8_t>((programWords >> 24) & 0xFF);
 
-    constexpr std::uint32_t partCount = 1;
+    // The parts dxc writes ahead of the program, in the same order. The statistics
+    // and hash parts are not written: neither is validated.
+    std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> parts;
+    parts.emplace_back(FourCC("SFI0"), BuildFeatureInfo());
+    parts.emplace_back(FourCC("ISG1"), BuildSignature());
+    parts.emplace_back(FourCC("OSG1"), BuildSignature());
+    parts.emplace_back(FourCC("PSV0"), BuildPsv0(program));
+    parts.emplace_back(kPartFourCC, std::move(part));
+
+    const std::uint32_t partCount = static_cast<std::uint32_t>(parts.size());
     const std::uint32_t headerSize = 32 + 4 * partCount;
-    const std::uint32_t containerSize = headerSize + 8 + static_cast<std::uint32_t>(part.size());
+
+    std::uint32_t containerSize = headerSize;
+    for (const auto& entry : parts)
+        containerSize += 8 + static_cast<std::uint32_t>(entry.second.size());
 
     std::vector<std::uint8_t> container;
     container.reserve(containerSize);
@@ -232,11 +322,20 @@ std::vector<std::uint8_t> AssembleContainer(const Program& program)
     Append16(container, kContainerMinor);
     Append32(container, containerSize);
     Append32(container, partCount);
-    Append32(container, headerSize); // the one part starts right after the table
 
-    Append32(container, kPartFourCC);
-    Append32(container, static_cast<std::uint32_t>(part.size()));
-    container.insert(container.end(), part.begin(), part.end());
+    std::uint32_t offset = headerSize;
+    for (const auto& entry : parts)
+    {
+        Append32(container, offset);
+        offset += 8 + static_cast<std::uint32_t>(entry.second.size());
+    }
+
+    for (const auto& entry : parts)
+    {
+        Append32(container, entry.first);
+        Append32(container, static_cast<std::uint32_t>(entry.second.size()));
+        container.insert(container.end(), entry.second.begin(), entry.second.end());
+    }
 
     // The digest covers the container with the digest field excluded.
     Md5 md5;

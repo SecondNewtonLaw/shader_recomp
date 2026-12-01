@@ -20,6 +20,51 @@ Diagnostic MakeError(std::string code, std::string message, std::uint32_t offset
     return Diagnostic::Error(std::move(code), std::move(message), offset);
 }
 
+// The pipeline state validation record names the entry point as an offset into a
+// string table that closes the part. The table is framed by its size, so it is
+// found from the end: the part ends with the table, then a word of padding. The
+// runtime info states its own size, which bounds where the table can start.
+std::string ReadEntryName(std::span<const std::uint8_t> body)
+{
+    constexpr std::uint32_t kRuntimeInfoOffset = 12;
+    constexpr std::uint32_t kEntryNameField = 40; // PSVRuntimeInfo3
+    constexpr std::uint32_t kEntryNameFieldEnd = kEntryNameField + 4;
+
+    if (body.size() < kRuntimeInfoOffset + kEntryNameFieldEnd + 4)
+        return {};
+
+    const std::uint32_t runtimeInfoSize = DxilProgram::ReadU32(body, 0);
+    if (runtimeInfoSize < kEntryNameFieldEnd)
+        return {}; // the entry name field arrived with the third revision
+
+    const std::uint32_t nameOffset = DxilProgram::ReadU32(body, kRuntimeInfoOffset + kEntryNameField);
+    // The table starts at the end of the runtime info, and its size is the last
+    // word of that info. A record that grew an extension block moves the table
+    // further along, which is why the scan walks back from the end.
+    const std::size_t firstStart = kRuntimeInfoOffset + runtimeInfoSize;
+
+    for (const std::size_t end : {body.size(), body.size() - 4})
+    {
+        for (std::size_t start = end; start >= firstStart && start >= 16; start -= 4)
+        {
+            const std::uint32_t size = DxilProgram::ReadU32(body, start - 4);
+            if (size != end - start || size <= nameOffset || start + size > body.size())
+                continue;
+            if (body[start] != 0 || body[start + size - 1] != 0)
+                continue;
+
+            const auto* text = reinterpret_cast<const char*>(body.data() + start + nameOffset);
+            const std::size_t limit = size - nameOffset;
+            const std::size_t length = ::strnlen(text, limit);
+            if (length == limit)
+                continue;
+            return std::string(text, length);
+        }
+    }
+
+    return {};
+}
+
 IL::Stage StageFromShaderKind(std::uint32_t kind) noexcept
 {
     switch (kind)
@@ -125,6 +170,13 @@ Result<DecodedShader> DxilReader::Read(std::span<const std::uint8_t> bytes) cons
     const auto* begin = part->data.data() + bitcodeStart;
     const auto* end = part->data.data() + bitcodeEnd;
     shader.rawBytecode.assign(begin, end);
+
+    if (const DxbcChunk* psv = container->Find("PSV0"))
+    {
+        shader.entryPoint = ReadEntryName(psv->data);
+        if (shader.entryPoint.empty() && !psv->data.empty())
+            shader.notes.push_back("the PSV0 entry point name was not readable");
+    }
 
     if (fromStat)
     {

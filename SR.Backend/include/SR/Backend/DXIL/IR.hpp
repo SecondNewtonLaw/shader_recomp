@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -263,8 +264,8 @@ class Program
 public:
     [[nodiscard]] Function* AddFunction(std::string name = "main", TypeId returns = TypeId::Void);
 
-    // The target triple the module declares. DXIL states the stage and the shader
-    // model in the triple, and the runtime checks it against !dx.shaderModel.
+    // The target triple the module declares. dxil.dll only recognises the
+    // dxil-ms-dx form, so the stage and the model are stated by !dx.shaderModel.
     [[nodiscard]] std::string Triple() const;
 
     // LLVM IR text with the DXIL metadata a compute shader needs.
@@ -278,6 +279,9 @@ public:
     std::uint32_t shaderModelMinor = 0;
     // DXIL's entry kind: 0 pixel, 1 vertex, 5 compute.
     std::uint32_t shaderKind = 5;
+    // The thread group size the entry point declares, which the metadata and the
+    // pipeline state validation record both state.
+    std::array<std::uint32_t, 3> workgroupSize = {1, 1, 1};
 };
 
 [[nodiscard]] std::string_view TypeName(TypeId type);

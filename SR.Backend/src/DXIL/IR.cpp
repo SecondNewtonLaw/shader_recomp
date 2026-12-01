@@ -316,9 +316,11 @@ std::string PrintInstruction(const Instruction& instruction, const IdMap& ids)
 
 std::string Program::Triple() const
 {
-    const char* stage = shaderKind == 0 ? "pixel" : shaderKind == 1 ? "vertex" : "compute";
-    return "dxil-pc-shadermodel" + std::to_string(shaderModelMajor) + "." + std::to_string(shaderModelMinor) + "-" +
-           stage;
+    // dxil.dll is the authority here: it answers "Unknown target triple
+    // 'dxil-pc-shadermodel6.0-compute'" for the form the LLVM directx target
+    // emits, and accepts this one, which is what dxc writes as well. The stage and
+    // the shader model are stated by !dx.shaderModel, not by the triple.
+    return "dxil-ms-dx";
 }
 
 std::string Program::Print() const
@@ -386,7 +388,8 @@ std::string Program::Print() const
     out << "!2 = !{void ()* @" << (functions.empty() ? std::string("main") : functions.front()->name)
         << ", !\"" << entryPoint << "\", null, null, !3}\n";
     out << "!3 = !{i32 4, !4}\n";
-    out << "!4 = !{i32 1, i32 1, i32 1}\n";
+    out << "!4 = !{i32 " << workgroupSize[0] << ", i32 " << workgroupSize[1] << ", i32 " << workgroupSize[2]
+        << "}\n";
     return out.str();
 }
 
