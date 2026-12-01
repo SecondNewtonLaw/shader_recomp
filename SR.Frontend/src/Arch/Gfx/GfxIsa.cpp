@@ -5627,6 +5627,7 @@ Result<DecodedInstruction> Decode(std::span<const std::uint32_t> words, Arch arc
     Encoding encoding;
     std::uint16_t opcode = 0;
     std::uint32_t baseWords = 1;
+    bool nsa = false;
     std::uint64_t wide = word0;
 
     // VBUFFER (RDNA4): 96-bit encoding, six-bit prefix in bits 26..31.
@@ -5830,6 +5831,16 @@ Result<DecodedInstruction> Decode(std::span<const std::uint32_t> words, Arch arc
         baseWords = 2;
         wide = (static_cast<std::uint64_t>(words[1]) << 32) | word0;
         opcode = static_cast<std::uint16_t>((word0 >> 18) & 0x7F);
+        // Non-sequential addressing. The assembler settles the marker: a packed
+        // 2D sample encodes word0 as ...0f08 and a separate-address one as
+        // ...0f0a, so bit 1 is the flag, and the third word carries the addresses.
+        nsa = (word0 & 0x2u) != 0;
+        if (nsa)
+        {
+            if (words.size() < 3)
+                return std::unexpected(Error("SR-GFX-018", "truncated image instruction", bytePc));
+            baseWords = 3;
+        }
     }
     else if (((word0 >> 26) & 0x3F) == 0x38 || ((word0 >> 26) & 0x3F) == 0x3A)
     {
@@ -6234,6 +6245,15 @@ Result<DecodedInstruction> Decode(std::span<const std::uint32_t> words, Arch arc
 
     if (words.size() < baseWords + literalWords)
         return std::unexpected(Error("SR-GFX-005", "truncated literal", bytePc));
+
+    if (nsa)
+    {
+        instruction.imageNsa = true;
+        instruction.imageAddresses[0] = static_cast<std::uint8_t>(words[1] & 0xFFu);
+        instruction.imageAddresses[1] = static_cast<std::uint8_t>(words[2] & 0xFFu);
+        instruction.imageAddresses[2] = static_cast<std::uint8_t>((words[2] >> 8) & 0xFFu);
+        instruction.imageAddresses[3] = static_cast<std::uint8_t>((words[2] >> 16) & 0xFFu);
+    }
 
     if (sdwa)
     {

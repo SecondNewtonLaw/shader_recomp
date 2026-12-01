@@ -1426,6 +1426,12 @@ struct DecodedInstruction
     std::uint8_t imageDim = 0;
     bool imageUnorm = false;
     bool imageGlc = false;
+    // Non-sequential addressing: the image instruction is three words, and the
+    // coordinates are separate register indices rather than a base register.
+    // word0 bit 1 marks the form (0x0a against 0x08 for the packed one), word1's
+    // low byte holds the first address and word2's bytes the next three.
+    bool imageNsa = false;
+    std::uint8_t imageAddresses[4] = {0, 0, 0, 0};
     // dword0 bit 0: the packed-half gradient modifier. `image_sample_d_g16` and
     // its siblings encode the same opcode as their f32 spelling and differ only
     // here, measured with the assembler at a fixed vdata and vaddr.

@@ -4770,9 +4770,19 @@ private:
         // moves up by one.
         const std::uint32_t addressBase = userOffset ? 1u : 0u;
         Operand xOperand = *vaddrOperand;
-        xOperand.value += addressBase;
         Operand yOperand = xOperand;
-        ++yOperand.value;
+        if (instruction.imageNsa)
+        {
+            // The addresses are separate registers, so the packed user offset (if
+            // any) is the first of them and the coordinates follow it.
+            xOperand.value = instruction.imageAddresses[addressBase];
+            yOperand.value = instruction.imageAddresses[addressBase + 1];
+        }
+        else
+        {
+            xOperand.value += addressBase;
+            ++yOperand.value;
+        }
         const auto x = ReadBits(xOperand, instruction.pc);
         if (!x)
             return std::unexpected(x.error());
