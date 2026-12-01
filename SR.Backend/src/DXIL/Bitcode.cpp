@@ -32,7 +32,7 @@ constexpr std::uint32_t mdValidatorMinor = 9;
 // The shader flags a module with one structured UAV declares. dxc writes exactly
 // this for the same shape: kEnableRawAndStructuredBuffers, and nothing else
 // (DxilConstants.h), with SFI0 left empty.
-constexpr std::uint64_t kResourceShaderFlags = 0x10ull;
+constexpr std::uint64_t kResourceShaderFlags = 0x100010ull;
 
 
 // ------------------------------------------------------------------ block ids
