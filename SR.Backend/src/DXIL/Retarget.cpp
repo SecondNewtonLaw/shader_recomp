@@ -8,6 +8,7 @@
 
 #include "Container.hpp"
 #include "Transcode.hpp"
+#include "SR/Backend/DXIL/Rewrite.hpp"
 #include "SR/Backend/DXIL/Parse.hpp"
 #include "SR/Backend/DXIL/Lower.hpp"
 
@@ -85,7 +86,147 @@ bool IsBitcode(std::span<const std::uint8_t> bytes)
     return bytes.size() >= 4 && ReadU32(bytes, 0) == 0xDEC04342u;
 }
 
+// A PC container: the reflection parts the source carried, then the program with its
+// bitcode. XDAT lives inside the old program part, so it does not survive; STAT
+// repeats a declaration-only module and is not carried over.
+Result<std::vector<std::uint8_t>> AssembleProgram(const std::vector<Part>& parts, const ProgramHeader& header,
+                                                 std::span<const std::uint8_t> bitcode)
+{
+    std::vector<std::pair<std::string, std::vector<std::uint8_t>>> kept;
+    for (const Part& part : parts)
+    {
+        if (part.fourcc == "SFI0" || part.fourcc == "ISG1" || part.fourcc == "OSG1" || part.fourcc == "PSV0")
+            kept.emplace_back(part.fourcc, part.body);
+    }
+
+    std::vector<std::uint8_t> programPart;
+    Append32(programPart, header.programVersion);
+    Append32(programPart, 0); // SizeInUint32, patched below
+    Append32(programPart, 0x4c495844u); // "DXIL"
+    Append32(programPart, header.dxilVersion);
+    Append32(programPart, 16);
+    Append32(programPart, static_cast<std::uint32_t>(bitcode.size()));
+    programPart.insert(programPart.end(), bitcode.begin(), bitcode.end());
+    while (programPart.size() % 4 != 0)
+        programPart.push_back(0);
+
+    const auto words = static_cast<std::uint32_t>(programPart.size() / 4);
+    programPart[4] = static_cast<std::uint8_t>(words & 0xFF);
+    programPart[5] = static_cast<std::uint8_t>((words >> 8) & 0xFF);
+    programPart[6] = static_cast<std::uint8_t>((words >> 16) & 0xFF);
+    programPart[7] = static_cast<std::uint8_t>((words >> 24) & 0xFF);
+    kept.emplace_back("DXIL", std::move(programPart));
+
+    return AssembleParts(kept);
+}
+
 } // namespace
+
+namespace {
+
+// The part of a container that holds the program, and the header that addresses it.
+// A console container keeps an XDAT block in DXIL and repeats the program in STAT, so
+// both are candidates and the payload decides.
+bool LocateProgram(const std::vector<Part>& parts, const Part*& program, ProgramHeader& header)
+{
+    for (const char* name : {"DXIL", "STAT"})
+    {
+        for (const Part& part : parts)
+        {
+            if (part.fourcc != name)
+                continue;
+            const ProgramHeader candidate = ReadProgramHeader(part.body);
+            if (candidate.bitcodeOffset < 16 || candidate.bitcodeSize == 0)
+                continue;
+            const std::size_t start = 8 + candidate.bitcodeOffset;
+            if (start + candidate.bitcodeSize > part.body.size())
+                continue;
+            if (!IsBitcode(std::span<const std::uint8_t>(part.body).subspan(start, candidate.bitcodeSize)))
+                continue;
+
+            program = &part;
+            header = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+Result<std::vector<std::uint8_t>> InsertProbeContainer(const std::vector<std::uint8_t>& source)
+{
+    const std::vector<Part> parts = ReadParts(source);
+    if (parts.empty())
+        return std::unexpected(Diagnostic::Error("SR-DXIL-043", "the source is not a DXBC container", 0));
+
+    const Part* program = nullptr;
+    ProgramHeader header;
+    if (!LocateProgram(parts, program, header))
+        return std::unexpected(Diagnostic::Error("SR-DXIL-044", "the container has no part holding DXIL bitcode", 0));
+
+    const auto bitcode = std::span<const std::uint8_t>(program->body)
+                             .subspan(8 + header.bitcodeOffset, header.bitcodeSize);
+
+    const auto rewritten = InsertProbe(bitcode);
+    if (!rewritten)
+        return std::unexpected(rewritten.error());
+
+    const auto assembled = AssembleProgram(parts, header, *rewritten);
+    if (!assembled)
+        return std::unexpected(assembled.error());
+    return SignContainer(*assembled);
+}
+
+Result<std::vector<std::uint8_t>> RewriteContainer(const std::vector<std::uint8_t>& source)
+{
+    const std::vector<Part> parts = ReadParts(source);
+    if (parts.empty())
+        return std::unexpected(Diagnostic::Error("SR-DXIL-043", "the source is not a DXBC container", 0));
+
+    const Part* program = nullptr;
+    ProgramHeader header;
+    for (const char* name : {"DXIL", "STAT"})
+    {
+        for (const Part& part : parts)
+        {
+            if (part.fourcc != name)
+                continue;
+            const ProgramHeader candidate = ReadProgramHeader(part.body);
+            if (candidate.bitcodeOffset < 16 || candidate.bitcodeSize == 0)
+                continue;
+            const std::size_t start = 8 + candidate.bitcodeOffset;
+            if (start + candidate.bitcodeSize > part.body.size())
+                continue;
+            if (!IsBitcode(std::span<const std::uint8_t>(part.body).subspan(start, candidate.bitcodeSize)))
+                continue;
+
+            program = &part;
+            header = candidate;
+            break;
+        }
+        if (program != nullptr)
+            break;
+    }
+
+    if (program == nullptr)
+        return std::unexpected(Diagnostic::Error("SR-DXIL-044", "the container has no part holding DXIL bitcode", 0));
+
+    const auto bitcode = std::span<const std::uint8_t>(program->body)
+                             .subspan(8 + header.bitcodeOffset, header.bitcodeSize);
+
+    // Read every record and write them back: the pass that follows this one inserts
+    // instructions, and this is the step that proves the pair reproduces a module the
+    // validator still accepts.
+    const auto rewritten = RoundTripBitcode(bitcode);
+    if (!rewritten)
+        return std::unexpected(rewritten.error());
+
+    const auto assembled = AssembleProgram(parts, header, *rewritten);
+    if (!assembled)
+        return std::unexpected(assembled.error());
+    return SignContainer(*assembled);
+}
 
 Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8_t>& source,
                                                     const ContainerOptions& options)
@@ -171,35 +312,7 @@ Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8
     if (!retargeted)
         return std::unexpected(retargeted.error());
 
-    // A PC container: the reflection parts the source carried, then the program
-    // with its bitcode. XDAT lives inside the old program part, so it does not
-    // survive; STAT repeats a declaration-only module and is not carried over.
-    std::vector<std::pair<std::string, std::vector<std::uint8_t>>> kept;
-    for (const Part& part : parts)
-    {
-        if (part.fourcc == "SFI0" || part.fourcc == "ISG1" || part.fourcc == "OSG1" || part.fourcc == "PSV0")
-            kept.emplace_back(part.fourcc, part.body);
-    }
-
-    std::vector<std::uint8_t> programPart;
-    Append32(programPart, header.programVersion);
-    Append32(programPart, 0); // SizeInUint32, patched below
-    Append32(programPart, 0x4c495844u); // "DXIL"
-    Append32(programPart, header.dxilVersion);
-    Append32(programPart, 16);
-    Append32(programPart, static_cast<std::uint32_t>(retargeted->size()));
-    programPart.insert(programPart.end(), retargeted->begin(), retargeted->end());
-    while (programPart.size() % 4 != 0)
-        programPart.push_back(0);
-
-    const auto words = static_cast<std::uint32_t>(programPart.size() / 4);
-    programPart[4] = static_cast<std::uint8_t>(words & 0xFF);
-    programPart[5] = static_cast<std::uint8_t>((words >> 8) & 0xFF);
-    programPart[6] = static_cast<std::uint8_t>((words >> 16) & 0xFF);
-    programPart[7] = static_cast<std::uint8_t>((words >> 24) & 0xFF);
-    kept.emplace_back("DXIL", std::move(programPart));
-
-    return SignContainer(AssembleParts(kept));
+    return AssembleProgram(parts, header, *retargeted);
 }
 
 } // namespace SR::Backend::DXIL

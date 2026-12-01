@@ -7,12 +7,14 @@
 #include <utility>
 #include <vector>
 
+#include "BitcodeReader.hpp"
+
 // The LLVM bitstream writer, as LLVM 3.7 lays it out. Shared by the module writer,
 // which builds a module from the IR, and the transcoder, which copies an existing
 // module while replacing a record.
 namespace SR::Backend::DXIL {
 
-inline constexpr std::uint32_t kBitcodeMagic = 0xDEC04342u; // 'B', 'C', 0xC0, 0xDE
+// kBitcodeMagic lives in BitcodeReader.hpp, which this shares a namespace with.
 
 enum : unsigned
 {

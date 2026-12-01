@@ -1146,6 +1146,8 @@ private:
             const Value& allocated = data.operands[0];
             record.push_back(TypeIndexOf(allocated.type));
             record.push_back(TypeIndexOf(TypeId::I32));
+            // ALLOCA states its size as an absolute value id, not one relative to the
+            // instruction: getFnValueByID reads Record[2] directly.
             record.push_back(ConstantId(Value::ConstantInt(1, TypeId::I32)));
             record.push_back((Log2(AlignmentOfValue(allocated)) + 1) | (1u << 6));
             break;

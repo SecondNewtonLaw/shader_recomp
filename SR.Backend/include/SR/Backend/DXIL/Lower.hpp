@@ -62,6 +62,16 @@ struct ContainerOptions
 [[nodiscard]] Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8_t>& source,
                                                                 const ContainerOptions& options);
 
+// Read every record of a container's DXIL module and write them back, then sign the
+// result. Nothing is changed: this is the rewriter's own proof, since a module that
+// survives the decode and the renumbering still validates.
+[[nodiscard]] Result<std::vector<std::uint8_t>> RewriteContainer(const std::vector<std::uint8_t>& source);
+
+// Duplicate one instruction of the container's module and insert it after itself,
+// then sign. This is the rewriter's insertion path under the validator: every
+// reference that follows the insertion has to be shifted or the module is refused.
+[[nodiscard]] Result<std::vector<std::uint8_t>> InsertProbeContainer(const std::vector<std::uint8_t>& source);
+
 // D3D12 refuses a container whose header digest it did not see written: a zero
 // digest is reported as an unsigned shader and any other mismatch as a corrupt
 // one. The digest is written by dxil.dll, the validator the runtime ships with, so

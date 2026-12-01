@@ -1,0 +1,108 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "SR/Common/Diagnostic.hpp"
+
+namespace SR::Backend::DXIL {
+
+// One record of a bitstream block: the code the block defines, and its operands.
+struct RewriteRecord
+{
+    unsigned code = 0;
+    std::vector<std::uint64_t> values;
+};
+
+struct RewriteBlock;
+
+// A bitstream block with the entries in the order they appear, so a block that sits
+// between two records of its parent is re-emitted between them.
+struct RewriteBlock
+{
+    struct Entry
+    {
+        bool isBlock = false;
+        RewriteRecord record;                // isBlock == false
+        std::unique_ptr<RewriteBlock> block; // isBlock == true
+    };
+
+    unsigned id = 0;
+    unsigned codeSize = 3;
+    std::vector<Entry> entries;
+};
+
+// A whole bitstream module: the top-level block (id 0 is the module) and the blocks
+// it contains.
+struct RewriteModule
+{
+    RewriteBlock root;
+};
+
+// One instruction to insert: its code and operands, with the value operands stated as
+// absolute value ids (a module value, a constant, or an instruction's value id). The
+// rewriter encodes them relative to the instruction that carries them.
+struct InsertedRecord
+{
+    unsigned code = 0;
+    std::vector<std::uint64_t> values;
+    // Indices into `values` that are value references, and a point from which every
+    // remaining operand is one (a call's argument list).
+    std::vector<unsigned> valueOperands;
+    unsigned trailingValuesFrom = ~0u;
+    // Whether the record produces a value, so the instructions after it shift by one.
+    bool producesValue = false;
+};
+
+// Read a bitstream into blocks and records. Abbreviations are decoded, and the
+// result is re-emitted without them, which is legal bitcode and independent of how
+// the original packed its records.
+[[nodiscard]] Result<RewriteModule> ReadBitstream(std::span<const std::uint8_t> bitcode);
+
+// Write the module back, uncompressed and unabbreviated.
+[[nodiscard]] Result<std::vector<std::uint8_t>> WriteBitstream(const RewriteModule& module);
+
+// Copy a module unchanged through the reader and the writer. Used to prove the pair
+// reproduces what LLVM accepts before anything is inserted.
+[[nodiscard]] Result<std::vector<std::uint8_t>> RoundTripBitcode(std::span<const std::uint8_t> bitcode);
+
+// How many values the module has before the first function body: one per global and
+// one per function declaration, then one per constant. Instruction value ids start
+// there, which is what makes an absolute id meaningful.
+[[nodiscard]] Result<unsigned> ValueBase(const RewriteModule& module);
+
+// The body blocks of the functions in definition order (the ones with bodies, which
+// is the order the bodies appear in the stream).
+[[nodiscard]] std::vector<RewriteBlock*> FunctionBodies(RewriteModule& module);
+
+// Insert `records` after the `afterInstruction`-th value-producing instruction of the
+// body (0 = before the first), and shift every reference that pointed before the
+// insertion point so it still points at the same value. A reference that pointed
+// after it does not move: both ends shift together.
+[[nodiscard]] Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex,
+                                              unsigned afterInstruction, const std::vector<InsertedRecord>& records);
+
+// The shape of a function-body record: which operands are value references and
+// whether it produces a value. Anything not described is refused rather than guessed
+// at, because a wrong answer moves a reference by one value and the module still
+// parses.
+struct InstructionShape
+{
+    // Explicit value operands, and a point from which every remaining operand is one.
+    std::vector<unsigned> valueOperands;
+    unsigned trailingValuesFrom = ~0u;
+    bool producesValue = false;
+};
+
+[[nodiscard]] bool DescribeInstruction(unsigned code, InstructionShape& shape);
+
+// Duplicate the first value-producing instruction of the first function body and
+// insert it after itself. Nothing depends on the result: it exists so that the
+// renumbering is exercised by every reference that follows, and a module that still
+// validates proves the shift is right.
+[[nodiscard]] Result<std::vector<std::uint8_t>> InsertProbe(std::span<const std::uint8_t> bitcode);
+
+} // namespace SR::Backend::DXIL

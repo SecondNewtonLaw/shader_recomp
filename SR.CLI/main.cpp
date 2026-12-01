@@ -94,6 +94,8 @@ int main(int argc, char** argv)
     std::string dxilOutput;
     std::string dxbcOutput;
     std::string retargetOutput;
+    std::string rewriteOutput;
+    std::string probeOutput;
     std::string dumpDxilOutput;
     std::uint32_t dxilShaderModel = 60;
     bool signContainer = false;
@@ -317,6 +319,18 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (argument == "--rewrite" && i + 1 < argc)
+        {
+            rewriteOutput = argv[++i];
+            continue;
+        }
+
+        if (argument == "--insert-probe" && i + 1 < argc)
+        {
+            probeOutput = argv[++i];
+            continue;
+        }
+
         if (argument == "--sign")
         {
             signContainer = true;
@@ -371,6 +385,42 @@ int main(int argc, char** argv)
     {
         std::cerr << "cannot open '" << input << "'\n";
         return 1;
+    }
+
+    if (!probeOutput.empty())
+    {
+        // The rewriter's insertion path: one duplicated instruction, every reference
+        // after it shifted, then the validator decides whether the shift was right.
+        const auto probed = SR::Backend::DXIL::InsertProbeContainer(bytes);
+        if (!probed)
+        {
+            std::cerr << SR::ToString(probed.error()) << '\n';
+            return 1;
+        }
+
+        std::ofstream out(probeOutput, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(probed->data()), static_cast<std::streamsize>(probed->size()));
+        std::cout << "wrote " << probeOutput << ": " << probed->size()
+                  << " bytes of container with one inserted instruction\n";
+        return 0;
+    }
+
+    if (!rewriteOutput.empty())
+    {
+        // The rewriter's own proof: decode every record, encode it again, sign.
+        const auto rewritten = SR::Backend::DXIL::RewriteContainer(bytes);
+        if (!rewritten)
+        {
+            std::cerr << SR::ToString(rewritten.error()) << '\n';
+            return 1;
+        }
+
+        std::ofstream out(rewriteOutput, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(rewritten->data()),
+                  static_cast<std::streamsize>(rewritten->size()));
+        std::cout << "wrote " << rewriteOutput << ": " << rewritten->size()
+                  << " bytes of rewritten DXIL container\n";
+        return 0;
     }
 
     if (!retargetOutput.empty())

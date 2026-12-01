@@ -1,0 +1,465 @@
+#include "SR/Backend/DXIL/Rewrite.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <iterator>
+#include <utility>
+
+#include "BitcodeReader.hpp"
+#include "Bitstream.hpp"
+
+// The rewriter keeps the bitstream's own structure: blocks, records and the order
+// they appear in. That matters because a module's value numbering is implied by the
+// order of its records, not stated anywhere, so the only safe way to move a value is
+// to re-emit the records around it with their references shifted.
+
+namespace SR::Backend::DXIL {
+namespace {
+
+Diagnostic MakeError(std::string code, std::string message)
+{
+    return Diagnostic::Error(std::move(code), std::move(message), 0);
+}
+
+// Module block codes, from LLVMBitCodes.h.
+enum : unsigned
+{
+    kModuleBlock = 8,
+    kFunctionBlock = 12,
+    kConstantsBlock = 11,
+    kModuleCodeGlobalVar = 7,
+    kModuleCodeFunction = 8,
+    kCstSetType = 1,
+};
+
+// Function-body codes.
+enum : unsigned
+{
+    kFuncBinop = 2,
+    kFuncCast = 3,
+    kFuncRet = 10,
+    kFuncBr = 11,
+    kFuncUnreachable = 15,
+    kFuncPhi = 16,
+    kFuncAlloca = 19,
+    kFuncLoad = 20,
+    kFuncCmp2 = 28,
+    kFuncVSelect = 29,
+    kFuncExtractVal = 30,
+    kFuncInsertVal = 33,
+    kFuncCall = 34,
+    kFuncSelect = 36,
+    kFuncGep = 43,
+    kFuncStore = 44,
+};
+
+} // namespace
+
+bool DescribeInstruction(unsigned code, InstructionShape& shape)
+{
+    shape = InstructionShape{};
+    switch (code)
+    {
+    case 1: // FUNC_CODE_DECLAREBLOCKS: [n x block count], not an instruction
+        shape.producesValue = false;
+        return true;
+    case kFuncBinop:
+        // BINOP: [opval, opval, opcode]
+        shape.valueOperands = {0, 1};
+        shape.producesValue = true;
+        return true;
+    case kFuncCast:
+        // CAST: [opval, opty, destty, opcode]
+        shape.valueOperands = {0};
+        shape.producesValue = true;
+        return true;
+    case kFuncRet:
+        // RET: [] or [opty, opval]
+        if (shape.valueOperands.empty())
+            shape.valueOperands = {};
+        shape.producesValue = false;
+        return true;
+    case kFuncBr:
+        // BR: [bb#] or [bb#, bb#, opval]
+        shape.producesValue = false;
+        return true;
+    case kFuncUnreachable:
+        shape.producesValue = false;
+        return true;
+    case kFuncPhi:
+        shape.producesValue = true;
+        return true;
+    case kFuncAlloca:
+        // ALLOCA: [instty, opty, op, align], where op is an *absolute* value id
+        // (getFnValueByID reads it directly), so it is not renumbered and not
+        // relative to the instruction.
+        shape.valueOperands = {};
+        shape.producesValue = true;
+        return true;
+    case kFuncLoad:
+        // LOAD: [opty, op, align, vol]
+        shape.valueOperands = {0};
+        shape.producesValue = true;
+        return true;
+    case kFuncCmp2:
+        // CMP2: [opval, opval, pred]
+        shape.valueOperands = {0, 1};
+        shape.producesValue = true;
+        return true;
+    case kFuncVSelect:
+    case kFuncSelect:
+        // SELECT: [ty, opval, opval, opval]
+        shape.valueOperands = {1, 2, 3};
+        shape.producesValue = true;
+        return true;
+    case kFuncExtractVal:
+        // EXTRACTVAL: [opval, n x index]
+        shape.valueOperands = {0};
+        shape.producesValue = true;
+        return true;
+    case kFuncInsertVal:
+        // INSERTVAL: [opval, opval, n x index]
+        shape.valueOperands = {0, 1};
+        shape.producesValue = true;
+        return true;
+    case kFuncGep:
+        // GEP: [inbounds, sourceType, opval, opval, ...]
+        shape.valueOperands = {2, 3};
+        shape.producesValue = true;
+        return true;
+    case kFuncCall:
+        // CALL: [attr, cc, fnty, opval, arg...] - the callee and every argument are
+        // value references, and an argument is encoded like one (relative to the
+        // call). Missing the arguments leaves them pointing one value short after an
+        // insertion, which the reader reports only as "Invalid record".
+        shape.valueOperands = {3};
+        shape.trailingValuesFrom = 4;
+        shape.producesValue = true; // corrected by the caller from the callee's type
+        return true;
+    case kFuncStore:
+        // STORE: [opval, opval, align, vol]
+        shape.valueOperands = {0, 1};
+        shape.producesValue = false;
+        return true;
+    default:
+        return false;
+    }
+}
+
+namespace {
+
+// Reads the whole stream into blocks. The reader hands items back depth first, so a
+// stack of blocks is enough to place each entry.
+Result<RewriteModule> Build(std::span<const std::uint8_t> bitcode)
+{
+    BitcodeReader reader(bitcode);
+    if (!reader.Start())
+        return std::unexpected(MakeError("SR-DXIL-050", "the module is not an LLVM bitstream"));
+
+    RewriteModule module;
+    module.root.id = 0;
+    module.root.codeSize = 2;
+
+    std::vector<RewriteBlock*> stack{&module.root};
+    for (;;)
+    {
+        const BitcodeItem item = reader.Next();
+        switch (item.event)
+        {
+        case BitcodeEvent::End:
+            if (stack.size() != 1)
+                return std::unexpected(MakeError("SR-DXIL-051", "the bitstream ends inside a block"));
+            return module;
+        case BitcodeEvent::Problem:
+            return std::unexpected(MakeError("SR-DXIL-052", item.problem));
+        case BitcodeEvent::EnterBlock:
+        {
+            RewriteBlock& parent = *stack.back();
+            parent.entries.push_back(RewriteBlock::Entry{});
+            RewriteBlock::Entry& entry = parent.entries.back();
+            entry.isBlock = true;
+            entry.block = std::make_unique<RewriteBlock>();
+            entry.block->id = item.blockId;
+            entry.block->codeSize = item.codeSize;
+            stack.push_back(entry.block.get());
+            break;
+        }
+        case BitcodeEvent::ExitBlock:
+            if (stack.size() < 2)
+                return std::unexpected(MakeError("SR-DXIL-053", "a block ends that never started"));
+            stack.pop_back();
+            break;
+        case BitcodeEvent::Record:
+        {
+            RewriteBlock& block = *stack.back();
+            RewriteBlock::Entry entry;
+            entry.isBlock = false;
+            entry.record.code = item.code;
+            entry.record.values = item.values;
+            block.entries.push_back(std::move(entry));
+            break;
+        }
+        }
+    }
+}
+
+void Emit(const RewriteBlock& block, Bitstream& out)
+{
+    for (const RewriteBlock::Entry& entry : block.entries)
+    {
+        if (entry.isBlock)
+        {
+            out.EnterBlock(entry.block->id, entry.block->codeSize);
+            Emit(*entry.block, out);
+            out.EndBlock();
+        }
+        else
+        {
+            out.Record(entry.record.code, entry.record.values);
+        }
+    }
+}
+
+} // namespace
+
+Result<RewriteModule> ReadBitstream(std::span<const std::uint8_t> bitcode) { return Build(bitcode); }
+
+Result<std::vector<std::uint8_t>> WriteBitstream(const RewriteModule& module)
+{
+    Bitstream out;
+    Emit(module.root, out);
+    return out.Take();
+}
+
+Result<std::vector<std::uint8_t>> RoundTripBitcode(std::span<const std::uint8_t> bitcode)
+{
+    auto module = Build(bitcode);
+    if (!module)
+        return std::unexpected(module.error());
+    return WriteBitstream(*module);
+}
+
+Result<unsigned> ValueBase(const RewriteModule& module)
+{
+    const RewriteBlock* block = nullptr;
+    for (const RewriteBlock::Entry& entry : module.root.entries)
+    {
+        if (entry.isBlock && entry.block->id == kModuleBlock)
+            block = entry.block.get();
+    }
+    if (block == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-054", "the bitstream has no module block"));
+
+    unsigned count = 0;
+    for (const RewriteBlock::Entry& entry : block->entries)
+    {
+        if (entry.isBlock && entry.block->id == kConstantsBlock)
+        {
+            for (const RewriteBlock::Entry& constant : entry.block->entries)
+            {
+                if (!constant.isBlock && constant.record.code != kCstSetType)
+                    ++count;
+            }
+            continue;
+        }
+        if (entry.isBlock)
+            continue;
+        if (entry.record.code == kModuleCodeGlobalVar || entry.record.code == kModuleCodeFunction)
+            ++count;
+    }
+    return count;
+}
+
+std::vector<RewriteBlock*> FunctionBodies(RewriteModule& module)
+{
+    std::vector<RewriteBlock*> bodies;
+    for (RewriteBlock::Entry& entry : module.root.entries)
+    {
+        if (!entry.isBlock || entry.block->id != kModuleBlock)
+            continue;
+        for (RewriteBlock::Entry& item : entry.block->entries)
+        {
+            if (item.isBlock && item.block->id == kFunctionBlock)
+                bodies.push_back(item.block.get());
+        }
+    }
+    return bodies;
+}
+
+Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex, unsigned afterInstruction,
+                                const std::vector<InsertedRecord>& records)
+{
+    auto base = ValueBase(module);
+    if (!base)
+        return std::unexpected(base.error());
+
+    std::vector<RewriteBlock*> bodies = FunctionBodies(module);
+    if (bodyIndex >= bodies.size())
+        return std::unexpected(MakeError("SR-DXIL-057", "the function body does not exist"));
+    RewriteBlock& body = *bodies[bodyIndex];
+
+    unsigned insertedValues = 0;
+    for (const InsertedRecord& record : records)
+        insertedValues += record.producesValue ? 1 : 0;
+
+    // Walk the body: decode each instruction, shift the references that point before
+    // the insertion point, and remember where the insertion belongs.
+    std::size_t insertAt = body.entries.size();
+    unsigned instruction = 0;
+    bool placed = false;
+    for (std::size_t index = 0; index < body.entries.size(); ++index)
+    {
+        RewriteBlock::Entry& entry = body.entries[index];
+        if (entry.isBlock)
+            return std::unexpected(MakeError("SR-DXIL-055", "a function body nests a block"));
+
+        InstructionShape shape;
+        if (!DescribeInstruction(entry.record.code, shape))
+            return std::unexpected(MakeError("SR-DXIL-056", "an instruction the rewriter cannot decode"));
+
+        if (!placed && instruction >= afterInstruction)
+        {
+            insertAt = index;
+            placed = true;
+        }
+
+        if (insertedValues != 0 && instruction >= afterInstruction)
+        {
+            for (unsigned position = 0; position < entry.record.values.size(); ++position)
+            {
+                const bool explicitValue =
+                    std::find(shape.valueOperands.begin(), shape.valueOperands.end(), position) !=
+                    shape.valueOperands.end();
+                if (!explicitValue && position < shape.trailingValuesFrom)
+                    continue;
+
+                const std::uint64_t distance = entry.record.values[position];
+                const std::int64_t target =
+                    static_cast<std::int64_t>(instruction) - static_cast<std::int64_t>(distance);
+                if (target < static_cast<std::int64_t>(afterInstruction))
+                    entry.record.values[position] = distance + insertedValues;
+            }
+        }
+
+        instruction += shape.producesValue ? 1 : 0;
+    }
+
+    // Encode the new records: an absolute value id is turned into the distance from
+    // the instruction that names it, which is what the format stores.
+    std::vector<RewriteBlock::Entry> encoded;
+    unsigned carried = 0;
+    for (const InsertedRecord& record : records)
+    {
+        const std::int64_t here = static_cast<std::int64_t>(*base) +
+                                  static_cast<std::int64_t>(afterInstruction) + static_cast<std::int64_t>(carried);
+        RewriteBlock::Entry entry;
+        entry.isBlock = false;
+        entry.record.code = record.code;
+        entry.record.values = record.values;
+        for (unsigned position = 0; position < entry.record.values.size(); ++position)
+        {
+            const bool explicitValue =
+                std::find(record.valueOperands.begin(), record.valueOperands.end(), position) !=
+                record.valueOperands.end();
+            if (!explicitValue && position < record.trailingValuesFrom)
+                continue;
+            const std::int64_t target = static_cast<std::int64_t>(entry.record.values[position]);
+            entry.record.values[position] = static_cast<std::uint64_t>(here - target);
+        }
+        carried += record.producesValue ? 1 : 0;
+        encoded.push_back(std::move(entry));
+    }
+
+    body.entries.insert(body.entries.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                        std::make_move_iterator(encoded.begin()), std::make_move_iterator(encoded.end()));
+    return {};
+}
+
+Result<std::vector<std::uint8_t>> InsertProbe(std::span<const std::uint8_t> bitcode)
+{
+    auto module = Build(bitcode);
+    if (!module)
+        return std::unexpected(module.error());
+
+    auto base = ValueBase(*module);
+    if (!base)
+        return std::unexpected(base.error());
+
+    std::vector<RewriteBlock*> bodies = FunctionBodies(*module);
+    if (bodies.empty())
+        return std::unexpected(MakeError("SR-DXIL-057", "the module defines no function body"));
+    RewriteBlock& body = *bodies.front();
+
+    // The first instruction that produces a value: it is the one the probe duplicates,
+    // so the renumbering is exercised by every reference that follows it.
+    unsigned instruction = 0;
+    InstructionShape shape;
+    bool found = false;
+    for (const RewriteBlock::Entry& entry : body.entries)
+    {
+        if (entry.isBlock)
+            return std::unexpected(MakeError("SR-DXIL-055", "a function body nests a block"));
+        if (DescribeInstruction(entry.record.code, shape))
+        {
+            if (shape.producesValue)
+            {
+                found = true;
+                break;
+            }
+            continue;
+        }
+        ++instruction;
+    }
+    if (!found)
+        return std::unexpected(MakeError("SR-DXIL-058", "the function has no instruction to duplicate"));
+
+    // The duplicate is the same instruction one position later, so each of its value
+    // operands names the same value from one further along.
+    InsertedRecord copy;
+    copy.code = 0;
+    copy.producesValue = true;
+    unsigned index = 0;
+    for (const RewriteBlock::Entry& entry : body.entries)
+    {
+        if (entry.isBlock)
+            continue;
+        InstructionShape candidate;
+        if (!DescribeInstruction(entry.record.code, candidate))
+            continue;
+        if (candidate.producesValue)
+        {
+            if (index == instruction)
+            {
+                copy.code = entry.record.code;
+                copy.values = entry.record.values;
+                copy.valueOperands = candidate.valueOperands;
+                copy.trailingValuesFrom = candidate.trailingValuesFrom;
+            }
+            ++index;
+        }
+    }
+
+    // Its operands are stated as absolute ids, which is what InsertInstructions takes.
+    for (unsigned position = 0; position < copy.values.size(); ++position)
+    {
+        const bool explicitValue =
+            std::find(copy.valueOperands.begin(), copy.valueOperands.end(), position) != copy.valueOperands.end();
+        if (!explicitValue && position < copy.trailingValuesFrom)
+            continue;
+        const std::int64_t target = static_cast<std::int64_t>(*base) + static_cast<std::int64_t>(instruction) -
+                                    static_cast<std::int64_t>(copy.values[position]);
+        copy.values[position] = static_cast<std::uint64_t>(target);
+    }
+
+    // Insert at the end of the value-producing instructions, which is where nothing
+    // after it has to shift, so the encoding of the copy is tested on its own before
+    // the renumbering is.
+
+    const auto inserted = InsertInstructions(*module, 0, 1, {copy});
+    if (!inserted)
+        return std::unexpected(inserted.error());
+
+    return WriteBitstream(*module);
+}
+
+} // namespace SR::Backend::DXIL

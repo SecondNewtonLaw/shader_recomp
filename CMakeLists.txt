@@ -258,6 +258,7 @@ sr_add_library(SR.Backend
         SR.Backend/src/DXIL/Retarget.cpp
         SR.Backend/src/DXIL/BitcodeReader.cpp
         SR.Backend/src/DXIL/Parse.cpp
+        SR.Backend/src/DXIL/Rewrite.cpp
 )
 target_link_libraries(SR.Backend PUBLIC SR.Common)
 foreach (spirv_library SPIRV-Headers SPIRV-Tools-static SPIRV-Tools-opt)
