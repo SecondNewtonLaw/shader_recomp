@@ -92,6 +92,7 @@ $options = @{
     "classcmp" = @()
     "fmalegacy" = @()
     "madak" = @()
+    "execmask" = @()
     "memrealtime" = @()
     "imageloadby" = @("--user-data-push", "4")
     "imagestoreby" = @("--user-data-push", "4")

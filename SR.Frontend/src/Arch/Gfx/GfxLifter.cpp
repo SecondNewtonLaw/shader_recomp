@@ -332,6 +332,20 @@ private:
 
     [[nodiscard]] Result<IL::ValueId> ReadSgpr(std::uint32_t index, std::uint32_t pc)
     {
+        // The halves of the two 64-bit masks, so a 32-bit read of EXEC or VCC sees
+        // the same lane bit the 64-bit read reports.
+        if (index == 126 || index == 127)
+            return MaskHalf(LaneBit(pc), index == 127, pc);
+        if (index == 106 || index == 107)
+        {
+            const auto vcc = ReadVcc(pc);
+            if (!vcc)
+                return std::unexpected(vcc.error());
+            const IL::ValueId mask =
+                m_builder.SelectValue(m_module.types.U64(), *vcc, LaneBit(pc), m_builder.ConstantU64(0), false);
+            return MaskHalf(mask, index == 107, pc);
+        }
+
         if (index > kLastSgpr)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-006",
@@ -359,8 +373,114 @@ private:
         }
     }
 
+    // EXEC and VCC as 64-bit masks. The model runs one invocation, so the mask it
+    // can honestly report is that invocation's own lane bit: EXEC has it set while
+    // the invocation is active, VCC has it set when the last compare was true. A
+    // save/restore round-trips, and `exec & bit` tests the lane's own activity.
+    // The lane is the same ThreadIdX the wave ops use, masked to the wave width.
+    [[nodiscard]] IL::ValueId LaneIndex(std::uint32_t pc)
+    {
+        IL::SpecialRegPayload payload;
+        payload.id = IL::SpecialRegId::ThreadIdX;
+        const IL::PayloadId id = m_module.payloads.Add(payload);
+        const IL::ValueId lane = m_builder.IntrinsicValue(
+            m_module.types.U32(), IL::IntrinsicId::SpecialReg, {}, id, pc, false);
+        const std::uint32_t mask = m_options.wave64 ? 63u : 31u;
+        return m_builder.Emit(m_module.types.U32(),
+                              IL::Op::Binary,
+                              static_cast<std::uint16_t>(IL::BinaryOp::And),
+                              {lane, m_builder.ConstantU32(mask)},
+                              {},
+                              IL::NoPayload,
+                              pc,
+                              0,
+                              false);
+    }
+
+    [[nodiscard]] IL::ValueId LaneBit(std::uint32_t pc)
+    {
+        const IL::ValueId lane = m_builder.ConvertValue(
+            m_module.types.U64(), IL::ConvertOp::ZExt, LaneIndex(pc), false);
+        return m_builder.Emit(m_module.types.U64(),
+                              IL::Op::Binary,
+                              static_cast<std::uint16_t>(IL::BinaryOp::Shl),
+                              {m_builder.ConstantU64(1), lane},
+                              {},
+                              IL::NoPayload,
+                              pc,
+                              0,
+                              false);
+    }
+
+    // The low or high 32-bit half of a 64-bit mask.
+    [[nodiscard]] IL::ValueId MaskHalf(IL::ValueId mask, bool high, std::uint32_t pc)
+    {
+        if (!high)
+            return m_builder.ConvertValue(m_module.types.U32(), IL::ConvertOp::Trunc, mask, false);
+        const IL::ValueId shifted = m_builder.Emit(m_module.types.U64(),
+                                                   IL::Op::Binary,
+                                                   static_cast<std::uint16_t>(IL::BinaryOp::LShr),
+                                                   {mask, m_builder.ConstantU64(32)},
+                                                   {},
+                                                   IL::NoPayload,
+                                                   pc,
+                                                   0,
+                                                   false);
+        return m_builder.ConvertValue(m_module.types.U32(), IL::ConvertOp::Trunc, shifted, false);
+    }
+
+    // True when the written half carries this invocation's bit.
+    [[nodiscard]] IL::ValueId MaskBitSet(IL::ValueId value, bool high, std::uint32_t pc)
+    {
+        const IL::ValueId lane = LaneIndex(pc);
+        IL::ValueId shifted = lane;
+        if (high)
+        {
+            shifted = m_builder.Emit(m_module.types.U32(),
+                                     IL::Op::Binary,
+                                     static_cast<std::uint16_t>(IL::BinaryOp::LShr),
+                                     {lane, m_builder.ConstantU32(32)},
+                                     {},
+                                     IL::NoPayload,
+                                     pc,
+                                     0,
+                                     false);
+        }
+        const IL::ValueId bit = m_builder.Emit(m_module.types.U32(),
+                                               IL::Op::Binary,
+                                               static_cast<std::uint16_t>(IL::BinaryOp::LShr),
+                                               {value, shifted},
+                                               {},
+                                               IL::NoPayload,
+                                               pc,
+                                               0,
+                                               false);
+        const IL::ValueId masked = m_builder.Emit(m_module.types.U32(),
+                                                  IL::Op::Binary,
+                                                  static_cast<std::uint16_t>(IL::BinaryOp::And),
+                                                  {bit, m_builder.ConstantU32(1)},
+                                                  {},
+                                                  IL::NoPayload,
+                                                  pc,
+                                                  0,
+                                                  false);
+        return m_builder.CompareValue(IL::CompareOp::UNe, masked, m_builder.ConstantU32(0), false);
+    }
+
     [[nodiscard]] Result<IL::ValueId> ReadSgpr64(std::uint32_t index, std::uint32_t pc)
     {
+        constexpr std::uint32_t kVccLo = 106;
+        constexpr std::uint32_t kExecLo = 126;
+        if (index == kExecLo)
+            return LaneBit(pc);
+        if (index == kVccLo)
+        {
+            const auto vcc = ReadVcc(pc);
+            if (!vcc)
+                return std::unexpected(vcc.error());
+            return m_builder.SelectValue(m_module.types.U64(), *vcc, LaneBit(pc), m_builder.ConstantU64(0), false);
+        }
+
         // A 64-bit source above the last allocatable SGPR is a special register -
         // the pack reads EXEC this way in s_mov_b64 and in the and-not family. The
         // model keeps EXEC and VCC as booleans for one invocation, not as 64-bit
@@ -829,6 +949,16 @@ private:
 
     [[nodiscard]] Result<void> WriteSgprIndex(std::uint32_t index, IL::ValueId value, std::uint32_t pc)
     {
+        // Writing a half of EXEC or VCC updates the predicate the model keeps, so a
+        // saved mask can be restored: the invocation is active (or the compare was
+        // true) exactly when its own bit is set in the written half.
+        if (index == 126 || index == 127 || index == 106 || index == 107)
+        {
+            const bool high = index == 127 || index == 107;
+            const IL::ValueId set = MaskBitSet(value, high, pc);
+            return (index == 126 || index == 127) ? WriteExec(set, pc) : WriteVcc(set, pc);
+        }
+
         if (index > kLastSgpr)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-071",

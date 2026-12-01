@@ -153,6 +153,7 @@ foreach ($case in $cases) {
         "classcmp" = @("--test-abi")
         "fmalegacy" = @("--test-abi")
         "madak" = @("--test-abi")
+        "execmask" = @("--test-abi")
         "memrealtime" = @("--test-abi")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")
