@@ -20,6 +20,23 @@ constexpr std::uint32_t kBufferStoreOpcode = 69;
 constexpr std::uint32_t kBufferLoadOpcode = 68;
 constexpr std::uint32_t kCountBitsOpcode = 31;
 constexpr std::uint32_t kBarrierOpcode = 80;
+// The unary float group of dx.op.unary (DxilConstants.h).
+constexpr std::uint32_t kUnaryFAbs = 6;
+constexpr std::uint32_t kUnaryCos = 12;
+constexpr std::uint32_t kUnarySin = 13;
+constexpr std::uint32_t kUnaryExp = 21;
+constexpr std::uint32_t kUnaryFrc = 22;
+constexpr std::uint32_t kUnaryLog = 23;
+constexpr std::uint32_t kUnarySqrt = 24;
+constexpr std::uint32_t kUnaryRsqrt = 25;
+constexpr std::uint32_t kUnaryRoundNe = 26;
+constexpr std::uint32_t kUnaryRoundNi = 27;
+constexpr std::uint32_t kUnaryRoundPi = 28;
+constexpr std::uint32_t kUnaryRoundZ = 29;
+// The unary bit group.
+constexpr std::uint32_t kUnaryBfrev = 30;
+constexpr std::uint32_t kUnaryFirstbitLo = 32;
+constexpr std::uint32_t kUnaryFirstbitHi = 33;
 constexpr std::uint32_t kWaveReadLaneFirstOpcode = 118;
 // BarrierMode (DxilConstants.h): the modes are flags, and a group-wide barrier is a
 // fence plus the thread-group sync.
@@ -358,14 +375,156 @@ private:
             case IL::UnaryOp::Neg:
                 Push(instruction, Instructions::Create(InstructionId::Neg, *value));
                 return {};
+            case IL::UnaryOp::FAbs:
+            case IL::UnaryOp::Sqrt:
+            case IL::UnaryOp::Rsq:
+            case IL::UnaryOp::Fract:
+            case IL::UnaryOp::Exp2:
+            case IL::UnaryOp::Log2:
+            case IL::UnaryOp::Sin:
+            case IL::UnaryOp::Cos:
+            case IL::UnaryOp::Floor:
+            case IL::UnaryOp::Ceil:
+            case IL::UnaryOp::Trunc:
+            case IL::UnaryOp::RoundEven:
+            {
+                // dx.op.unary.f32/i32 carries the operation as an opcode: DXIL has no
+                // llvm.fabs/sqrt/floor calls, which is what dxc's own output shows -
+                // the whole maths library is one entry point.
+                std::uint32_t opcode = kUnaryFAbs;
+                switch (static_cast<IL::UnaryOp>(instruction.subop))
+                {
+                case IL::UnaryOp::Sqrt:
+                    opcode = kUnarySqrt;
+                    break;
+                case IL::UnaryOp::Rsq:
+                    opcode = kUnaryRsqrt;
+                    break;
+                case IL::UnaryOp::Fract:
+                    opcode = kUnaryFrc;
+                    break;
+                case IL::UnaryOp::Exp2:
+                    opcode = kUnaryExp;
+                    break;
+                case IL::UnaryOp::Log2:
+                    opcode = kUnaryLog;
+                    break;
+                case IL::UnaryOp::Sin:
+                    opcode = kUnarySin;
+                    break;
+                case IL::UnaryOp::Cos:
+                    opcode = kUnaryCos;
+                    break;
+                case IL::UnaryOp::Floor:
+                    opcode = kUnaryRoundNi;
+                    break;
+                case IL::UnaryOp::Ceil:
+                    opcode = kUnaryRoundPi;
+                    break;
+                case IL::UnaryOp::Trunc:
+                    opcode = kUnaryRoundZ;
+                    break;
+                case IL::UnaryOp::RoundEven:
+                    opcode = kUnaryRoundNe;
+                    break;
+                default:
+                    break;
+                }
+
+                const bool wide = value->type == TypeId::F64;
+                Push(instruction, Instructions::Call(wide ? "dx.op.unary.f64" : "dx.op.unary.f32",
+                                                     wide ? TypeId::F64 : TypeId::F32,
+                                                     Value::ConstantInt(opcode, TypeId::I32), *value));
+                return {};
+            }
+            case IL::UnaryOp::Rcp:
+            {
+                // There is no reciprocal opcode: 1.0 / x is the division itself.
+                const Value one = Value::ConstantFloat(1.0, value->type);
+                Push(instruction, Instructions::Create(InstructionId::FDiv, one, *value));
+                return {};
+            }
             case IL::UnaryOp::PopCount:
                 // dx.op.unaryBits.i32 with Countbits = 31 (DxilConstants.h): the unary bit
                 // operations share one dx.op entry point and select with the opcode.
                 Push(instruction, Instructions::Call("dx.op.unaryBits.i32", TypeId::I32,
                                                      Value::ConstantInt(kCountBitsOpcode, TypeId::I32), *value));
                 return {};
+            case IL::UnaryOp::BitReverse:
+            case IL::UnaryOp::Clz:
+            case IL::UnaryOp::Ctz:
+            {
+                // The unary bit group: dx.op.unaryBits.i32 with Bfrev = 30,
+                // FirstbitLo = 32 and FirstbitHi = 33 (DxilConstants.h).
+                if (static_cast<IL::UnaryOp>(instruction.subop) == IL::UnaryOp::BitReverse)
+                {
+                    Push(instruction, Instructions::Call("dx.op.unaryBits.i32", TypeId::I32,
+                                                         Value::ConstantInt(kUnaryBfrev, TypeId::I32), *value));
+                    return {};
+                }
+
+                if (static_cast<IL::UnaryOp>(instruction.subop) == IL::UnaryOp::Ctz)
+                {
+                    // FirstbitLo is the index of the lowest set bit, and -1 when there
+                    // is none, which is what the hardware's count-trailing-zeros gives
+                    // for zero as well.
+                    Push(instruction, Instructions::Call("dx.op.unaryBits.i32", TypeId::I32,
+                                                         Value::ConstantInt(kUnaryFirstbitLo, TypeId::I32), *value));
+                    return {};
+                }
+
+                // clz is 31 minus the index of the highest set bit; for zero that is
+                // 31 - (-1) = 32, the width, which is what the hardware reports.
+                const auto highest = Instructions::Call("dx.op.unaryBits.i32", TypeId::I32,
+                                                        Value::ConstantInt(kUnaryFirstbitHi, TypeId::I32), *value);
+                m_function->blocks[m_block].instructions.push_back(highest);
+                Push(instruction, Instructions::Create(InstructionId::Sub,
+                                                       Value::ConstantInt(31, TypeId::I32), highest));
+                return {};
+            }
             default:
                 return std::unexpected(MakeError("SR-DXIL-005", "unary operator is not modelled", 0));
+            }
+        }
+        case IL::Op::Ternary:
+        {
+            const auto first = Operand(function, instruction.operands[0]);
+            if (!first)
+                return std::unexpected(first.error());
+            const auto second = Operand(function, instruction.operands[1]);
+            if (!second)
+                return std::unexpected(second.error());
+            const auto third = Operand(function, instruction.operands[2]);
+            if (!third)
+                return std::unexpected(third.error());
+
+            const bool floating = first->type == TypeId::F32 || first->type == TypeId::F64;
+            switch (static_cast<IL::TernaryOp>(instruction.subop))
+            {
+            case IL::TernaryOp::Fma:
+                // DXIL has neither a fused multiply-add opcode nor llvm.fma: the
+                // validator answers "External function 'llvm.fma.f32' is not a DXIL
+                // function". Folding it into a multiply and an add would change one
+                // rounding, so it is refused rather than approximated.
+                return std::unexpected(MakeError(
+                    "SR-DXIL-010", "fused multiply-add has no DXIL form: a mul and an add would round differently",
+                    0));
+            case IL::TernaryOp::IMad:
+            case IL::TernaryOp::MulAdd:
+            {
+                // An unfused multiply-add is the two operations it names, which is
+                // exactly what the IL asked for: no rounding difference is introduced.
+                const auto product = Instructions::Create(floating ? InstructionId::FMul : InstructionId::Mul,
+                                                          *first, *second);
+                m_function->blocks[m_block].instructions.push_back(product);
+                Push(instruction, Instructions::Create(floating ? InstructionId::FAdd : InstructionId::Add,
+                                                       product, *third));
+                return {};
+            }
+            default:
+                return std::unexpected(MakeError(
+                    "SR-DXIL-010", "IL operation is not modelled: ternary",
+                    0));
             }
         }
         case IL::Op::Compare:
