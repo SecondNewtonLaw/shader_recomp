@@ -346,11 +346,15 @@ private:
             return MaskHalf(mask, index == 107, pc);
         }
 
-        if (index > kLastSgpr)
+        // M0 (124) is a plain 32-bit register that indexes the relative moves and
+        // the DS offsets, so it gets an ordinary slot. The other special registers
+        // are the masks handled above or are still unsupported.
+        constexpr std::uint32_t kM0 = 124;
+        if (index > kLastSgpr && index != kM0)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-006",
                                              "special scalar register " + std::to_string(index) +
-                                                 " (VCC/SCC/M0/EXEC) is not supported yet",
+                                                 " (VCC/SCC/EXEC) is not supported yet",
                                              pc));
         }
         return m_builder.Load(m_module.types.U32(), Slot(m_sgprSlots, index, IL::RegisterClass::Sgpr), pc, true);
@@ -927,7 +931,9 @@ private:
         switch (destination.kind)
         {
         case OperandKind::Sdst:
-            if (destination.value > kLastSgpr)
+            // M0 (124) is a plain register with a slot; the mask registers go
+            // through their own writes above.
+            if (destination.value > kLastSgpr && destination.value != 124)
             {
                 return std::unexpected(LiftError("SR-GFX-LIFT-012",
                                                  "write to special scalar register " + std::to_string(destination.value),
@@ -959,7 +965,8 @@ private:
             return (index == 126 || index == 127) ? WriteExec(set, pc) : WriteVcc(set, pc);
         }
 
-        if (index > kLastSgpr)
+        constexpr std::uint32_t kM0 = 124;
+        if (index > kLastSgpr && index != kM0)
         {
             return std::unexpected(LiftError("SR-GFX-LIFT-071",
                                              "write to special scalar register " + std::to_string(index),
