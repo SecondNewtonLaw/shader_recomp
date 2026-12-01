@@ -260,15 +260,31 @@ std::string PrintInstruction(const Instruction& instruction, const IdMap& ids)
         }
         return text;
     }
+    case InstructionId::Neg:
+        // A negate is a subtract from zero, which keeps the width and the type.
+        return name + "sub " + TypedOperand(Value::ConstantInt(0, data.operands[0].type), ids) + ", " +
+               OperandText(data.operands[0], ids);
     case InstructionId::BitCast:
     case InstructionId::Trunc:
     case InstructionId::ZExt:
     case InstructionId::SExt:
+    case InstructionId::FPToUI:
+    case InstructionId::FPToSI:
+    case InstructionId::UIToFP:
+    case InstructionId::SIToFP:
+    case InstructionId::FPTrunc:
+    case InstructionId::FPExt:
     {
         const char* verb = data.id == InstructionId::BitCast  ? "bitcast"
                            : data.id == InstructionId::Trunc  ? "trunc"
                            : data.id == InstructionId::ZExt   ? "zext"
-                                                              : "sext";
+                           : data.id == InstructionId::SExt   ? "sext"
+                           : data.id == InstructionId::FPToUI ? "fptoui"
+                           : data.id == InstructionId::FPToSI ? "fptosi"
+                           : data.id == InstructionId::UIToFP ? "uitofp"
+                           : data.id == InstructionId::SIToFP ? "sitofp"
+                           : data.id == InstructionId::FPTrunc ? "fptrunc"
+                                                               : "fpext";
         return name + verb + " " + TypedOperand(data.operands[0], ids) + " to " +
                std::string(TypeName(data.resultType));
     }

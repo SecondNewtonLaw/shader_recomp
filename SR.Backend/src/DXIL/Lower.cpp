@@ -151,6 +151,22 @@ std::optional<Predicate> ComparePredicate(IL::CompareOp op)
         return Predicate{true, "ogt"};
     case CompareOp::FOrdGe:
         return Predicate{true, "oge"};
+    case CompareOp::UEq:
+        return Predicate{false, "eq"};
+    case CompareOp::UNe:
+        return Predicate{false, "ne"};
+    case CompareOp::FUnordEq:
+        return Predicate{true, "ueq"};
+    case CompareOp::FUnordNe:
+        return Predicate{true, "une"};
+    case CompareOp::FUnordLt:
+        return Predicate{true, "ult"};
+    case CompareOp::FUnordLe:
+        return Predicate{true, "ule"};
+    case CompareOp::FUnordGt:
+        return Predicate{true, "ugt"};
+    case CompareOp::FUnordGe:
+        return Predicate{true, "uge"};
     default:
         return std::nullopt;
     }
@@ -243,15 +259,24 @@ private:
         }
         case IL::Op::Unary:
         {
-            if (static_cast<IL::UnaryOp>(instruction.subop) != IL::UnaryOp::Not)
-                return std::unexpected(MakeError("SR-DXIL-005", "unary operator is not modelled", 0));
             const auto value = Operand(function, instruction.operands[0]);
             if (!value)
                 return std::unexpected(value.error());
-            const Value ones = value->type == TypeId::I1 ? Value::ConstantInt(1, TypeId::I1)
-                                                         : Value::ConstantInt(~0ull, value->type);
-            Push(instruction, Instructions::Create(InstructionId::Xor, *value, ones));
-            return {};
+            switch (static_cast<IL::UnaryOp>(instruction.subop))
+            {
+            case IL::UnaryOp::Not:
+            {
+                const Value ones = value->type == TypeId::I1 ? Value::ConstantInt(1, TypeId::I1)
+                                                             : Value::ConstantInt(~0ull, value->type);
+                Push(instruction, Instructions::Create(InstructionId::Xor, *value, ones));
+                return {};
+            }
+            case IL::UnaryOp::Neg:
+                Push(instruction, Instructions::Create(InstructionId::Neg, *value));
+                return {};
+            default:
+                return std::unexpected(MakeError("SR-DXIL-005", "unary operator is not modelled", 0));
+            }
         }
         case IL::Op::Compare:
         {
@@ -267,6 +292,82 @@ private:
             Push(instruction,
                  Instructions::Compare(predicate->floating ? InstructionId::FCmp : InstructionId::ICmp,
                                        predicate->text, *left, *right));
+            return {};
+        }
+        case IL::Op::Bitcast:
+        {
+            const auto value = Operand(function, instruction.operands[0]);
+            if (!value)
+                return std::unexpected(value.error());
+            const TypeId target = MapType(m_module, function.values.at(instruction.results[0]).type);
+            Push(instruction, Instructions::Convert(InstructionId::BitCast, target, *value));
+            return {};
+        }
+        case IL::Op::Convert:
+        {
+            const auto value = Operand(function, instruction.operands[0]);
+            if (!value)
+                return std::unexpected(value.error());
+
+            InstructionId id = InstructionId::BitCast;
+            switch (static_cast<IL::ConvertOp>(instruction.subop))
+            {
+            case IL::ConvertOp::Trunc:
+                id = InstructionId::Trunc;
+                break;
+            case IL::ConvertOp::ZExt:
+                id = InstructionId::ZExt;
+                break;
+            case IL::ConvertOp::SExt:
+                id = InstructionId::SExt;
+                break;
+            case IL::ConvertOp::FPTrunc:
+                id = InstructionId::FPTrunc;
+                break;
+            case IL::ConvertOp::FPExt:
+                id = InstructionId::FPExt;
+                break;
+            case IL::ConvertOp::FPToSI:
+                id = InstructionId::FPToSI;
+                break;
+            case IL::ConvertOp::FPToUI:
+                id = InstructionId::FPToUI;
+                break;
+            case IL::ConvertOp::SIToFP:
+                id = InstructionId::SIToFP;
+                break;
+            case IL::ConvertOp::UIToFP:
+                id = InstructionId::UIToFP;
+                break;
+            default:
+                return std::unexpected(MakeError(
+                    "SR-DXIL-013", "conversion is not modelled by the DXIL backend", 0));
+            }
+            const TypeId target = MapType(m_module, function.values.at(instruction.results[0]).type);
+            Push(instruction, Instructions::Convert(id, target, *value));
+            return {};
+        }
+        case IL::Op::Select:
+        {
+            const auto condition = Operand(function, instruction.operands[0]);
+            if (!condition)
+                return std::unexpected(condition.error());
+            const auto whenTrue = Operand(function, instruction.operands[1]);
+            if (!whenTrue)
+                return std::unexpected(whenTrue.error());
+            const auto whenFalse = Operand(function, instruction.operands[2]);
+            if (!whenFalse)
+                return std::unexpected(whenFalse.error());
+
+            Value predicate = *condition;
+            if (predicate.type != TypeId::I1)
+            {
+                const auto compared = Instructions::Compare(
+                    InstructionId::ICmp, "ne", predicate, Value::ConstantInt(0, predicate.type));
+                m_function->blocks[m_block].instructions.push_back(compared);
+                predicate = compared;
+            }
+            Push(instruction, Instructions::Create(InstructionId::Select, predicate, *whenTrue, *whenFalse));
             return {};
         }
         case IL::Op::Phi:

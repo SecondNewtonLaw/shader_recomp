@@ -70,6 +70,13 @@ enum class InstructionId : std::uint16_t
     Trunc,
     ZExt,
     SExt,
+    FPToUI,
+    FPToSI,
+    UIToFP,
+    SIToFP,
+    FPTrunc,
+    FPExt,
+    Neg,
     // Comparison, selection and control.
     ICmp,
     FCmp,
