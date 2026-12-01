@@ -38,6 +38,7 @@ constexpr std::uint32_t kUnaryBfrev = 30;
 constexpr std::uint32_t kUnaryFirstbitLo = 32;
 constexpr std::uint32_t kUnaryFirstbitHi = 33;
 constexpr std::uint32_t kWaveReadLaneFirstOpcode = 118;
+constexpr std::uint32_t kWaveReadLaneAtOpcode = 117;
 // BarrierMode (DxilConstants.h): the modes are flags, and a group-wide barrier is a
 // fence plus the thread-group sync.
 constexpr std::uint32_t kBarrierSyncThreadGroup = 0x1;
@@ -712,6 +713,34 @@ private:
                                           "dx.op.barrier", TypeId::Void,
                                           Value::ConstantInt(kBarrierOpcode, TypeId::I32),
                                           Value::ConstantInt(mode, TypeId::I32)));
+                return {};
+            }
+
+            if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::WaveShuffle))
+            {
+                // dx.op.waveReadLaneAt.i32 reads one lane's value. Only an index
+                // shuffle has that form: a swap or a butterfly is lane arithmetic on
+                // top of the index, and the IL's payload says which one it is.
+                const auto* payload = instruction.payload != IL::NoPayload
+                                          ? std::get_if<IL::ShufflePayload>(&m_module.payloads.Get(instruction.payload))
+                                          : nullptr;
+                if (payload == nullptr || payload->mode != IL::ShuffleMode::Index)
+                    return std::unexpected(MakeError(
+                        "SR-DXIL-007", "intrinsic is not modelled: only an index shuffle has a DXIL form", 0));
+                if (instruction.operands.size() != 2)
+                    return std::unexpected(MakeError("SR-DXIL-007", "a shuffle needs a value and an index", 0));
+
+                const auto value = Operand(function, instruction.operands[0]);
+                if (!value)
+                    return std::unexpected(value.error());
+                const auto index = Operand(function, instruction.operands[1]);
+                if (!index)
+                    return std::unexpected(index.error());
+
+                m_program.usesWaveOps = true;
+                Push(instruction, Instructions::Call(
+                                      "dx.op.waveReadLaneAt.i32", TypeId::I32,
+                                      Value::ConstantInt(kWaveReadLaneAtOpcode, TypeId::I32), *value, *index));
                 return {};
             }
 
