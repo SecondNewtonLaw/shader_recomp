@@ -214,10 +214,20 @@ std::optional<std::size_t> FindXdat(std::span<const std::uint8_t> part) noexcept
     return std::nullopt;
 }
 
-// The table position and the base entry offsets are relative either to the part
-// or to XDAT itself. Every combination is checked against the part bounds, and
-// the first one that holds for every entry wins.
-Result<std::vector<XdatEntry>> ReadXdat(std::span<const std::uint8_t> part, std::size_t xdat)
+// The table position and the base entry offsets are relative to the part, to
+// XDAT itself, or to a four-byte prefix before XDAT. Retail packs differ: the
+// two published readings measure from the part, and the console's own packer
+// measures both from +4 (the table and every entry are four bytes lower than the
+// data they name). Every candidate is validated against the part bounds, and the
+// XBCH magic of a stage blob decides between two that both validate - a
+// container where no candidate produces it is an error, never a guess.
+struct XdatTable
+{
+    std::vector<XdatEntry> entries;
+    std::uint32_t offsetBase = 0;
+};
+
+Result<XdatTable> ReadXdat(std::span<const std::uint8_t> part, std::size_t xdat)
 {
     const auto count = ReadU32(part, xdat + 4);
     const auto tableOffset = ReadU32(part, xdat + 8);
@@ -229,42 +239,68 @@ Result<std::vector<XdatEntry>> ReadXdat(std::span<const std::uint8_t> part, std:
                                          "XDAT entry count " + std::to_string(*count) + " is out of range",
                                          static_cast<std::uint32_t>(xdat)));
 
-    const std::uint32_t tables[] = {*tableOffset, static_cast<std::uint32_t>(xdat + 12)};
-    const std::uint32_t bases[] = {0, static_cast<std::uint32_t>(xdat)};
-
-    for (const std::uint32_t table : tables)
+    struct Candidate
     {
-        const std::uint64_t tableEnd = static_cast<std::uint64_t>(table) + static_cast<std::uint64_t>(*count) * 12;
-        if (table < xdat + 12 || tableEnd > part.size())
+        std::uint32_t table;
+        std::uint32_t base;
+    };
+
+    const std::uint32_t at = static_cast<std::uint32_t>(xdat);
+    const Candidate candidates[] = {
+        {*tableOffset, 0},
+        {*tableOffset + 4, 4},
+        {at + 12, at},
+        {at + 12, 0},
+    };
+
+    std::optional<XdatTable> fallback;
+    for (const Candidate& candidate : candidates)
+    {
+        const std::uint64_t tableEnd =
+            static_cast<std::uint64_t>(candidate.table) + static_cast<std::uint64_t>(*count) * 12;
+        if (candidate.table < xdat + 12 || tableEnd > part.size())
             continue;
 
-        for (const std::uint32_t base : bases)
+        std::vector<XdatEntry> entries;
+        entries.reserve(*count);
+        bool valid = true;
+
+        for (std::uint32_t i = 0; i < *count && valid; ++i)
         {
-            std::vector<XdatEntry> entries;
-            entries.reserve(*count);
-            bool valid = true;
+            const std::size_t entryAt = static_cast<std::size_t>(candidate.table) + static_cast<std::size_t>(i) * 12;
+            XdatEntry entry;
+            entry.id = ReadU32(part, entryAt).value_or(0);
+            entry.offset = ReadU32(part, entryAt + 4).value_or(0);
+            entry.size = ReadU32(part, entryAt + 8).value_or(0);
 
-            for (std::uint32_t i = 0; i < *count && valid; ++i)
-            {
-                const std::size_t at = static_cast<std::size_t>(table) + static_cast<std::size_t>(i) * 12;
-                XdatEntry entry;
-                entry.id = ReadU32(part, at).value_or(0);
-                entry.offset = ReadU32(part, at + 4).value_or(0);
-                entry.size = ReadU32(part, at + 8).value_or(0);
-
-                const std::uint64_t start = static_cast<std::uint64_t>(base) + entry.offset;
-                valid = entry.size != 0 && start >= tableEnd && start + entry.size <= part.size();
-                if (valid)
-                {
-                    entry.offset = static_cast<std::uint32_t>(start);
-                    entries.push_back(entry);
-                }
-            }
-
+            const std::uint64_t start = static_cast<std::uint64_t>(candidate.base) + entry.offset;
+            valid = entry.size != 0 && start >= tableEnd && start + entry.size <= part.size();
             if (valid)
-                return entries;
+            {
+                entry.offset = static_cast<std::uint32_t>(start);
+                entries.push_back(entry);
+            }
         }
+
+        if (!valid)
+            continue;
+
+        XdatTable table;
+        table.entries = std::move(entries);
+        table.offsetBase = candidate.base;
+
+        for (const XdatEntry& entry : table.entries)
+        {
+            if (entry.id == 0x0D && StartsWith(part, entry.offset, "XBCH"))
+                return table;
+        }
+
+        if (!fallback)
+            fallback = std::move(table);
     }
+
+    if (fallback)
+        return std::move(*fallback);
 
     return std::unexpected(
         MakeError("SR-XBOX-015", "XDAT table does not validate against the DXIL part", static_cast<std::uint32_t>(xdat)));
@@ -307,15 +343,30 @@ std::optional<XboxProgram> ReadRecord(std::span<const std::uint8_t> payload,
     if (*codeOffset > payload.size() || *codeSize > payload.size() - *codeOffset)
         return std::nullopt;
 
-    const auto code = payload.subspan(static_cast<std::size_t>(*codeOffset), static_cast<std::size_t>(*codeSize));
-    if (!EndsWithTerminator(code))
+    const auto blob = payload.subspan(static_cast<std::size_t>(*codeOffset), static_cast<std::size_t>(*codeSize));
+    if (!EndsWithTerminator(blob))
+        return std::nullopt;
+
+    // A retail record's blob starts with a signature, not with an instruction.
+    // The signature's first word is a VOP3-class word whose opcode field (0x180)
+    // is outside the instruction set: LLVM decodes it as `.long`, and the
+    // reference disassembly of the pack begins exactly 0x18 bytes in (40 random
+    // shaders of every stage, and the high half 0xd580 holds across 150 more).
+    // Fixtures whose code starts at the blob's first byte do not carry it, so the
+    // skip is guarded by that word rather than applied unconditionally.
+    constexpr std::uint32_t kSignatureBytes = 0x18;
+    const auto firstWord = ReadU32(blob, 0);
+    const bool hasSignature = firstWord && (*firstWord >> 16) == 0xD580u;
+    const std::uint32_t signature = hasSignature ? kSignatureBytes : 0u;
+    if (blob.size() <= signature)
         return std::nullopt;
 
     XboxProgram program;
     program.stage = stage;
     program.stream = stream;
-    program.codeOffset = static_cast<std::uint32_t>(*codeOffset);
-    program.codeSize = static_cast<std::uint32_t>(*codeSize);
+    program.codeOffset = static_cast<std::uint32_t>(*codeOffset) + signature;
+    program.codeSize = static_cast<std::uint32_t>(*codeSize) - signature;
+    program.signatureBytes = signature;
 
     if (const auto flags = ReadU32(payload, record + kRecordFlags))
         program.wave32 = (*flags & kFlagWave32) != 0u;
@@ -405,9 +456,9 @@ Result<XboxShaderContainer> XboxShaderContainer::Parse(std::span<const std::uint
     if (xdat == 0)
         return std::unexpected(MakeError("SR-XBOX-002", "DXIL part carries no XDAT index", dxil->offset));
 
-    const auto entries = ReadXdat(dxil->data, xdat);
-    if (!entries)
-        return std::unexpected(entries.error());
+    const auto index = ReadXdat(dxil->data, xdat);
+    if (!index)
+        return std::unexpected(index.error());
 
     XboxShaderContainer container;
     container.m_blob = dxbc->bytes();
@@ -420,9 +471,13 @@ Result<XboxShaderContainer> XboxShaderContainer::Parse(std::span<const std::uint
     if (xdat != kDxilProgramHeaderSize)
         container.m_notes.push_back("XDAT index at +" + Hex(static_cast<std::uint32_t>(xdat)) + " in the DXIL part");
 
+    if (index->offsetBase != 0)
+        container.m_notes.push_back("XDAT offsets are measured from +" + Hex(index->offsetBase)
+                                    + " in the DXIL part");
+
     bool sawProgram = false;
 
-    for (const XdatEntry& entry : *entries)
+    for (const XdatEntry& entry : index->entries)
     {
         // 0x12 is the 16-byte shader hash; 0x0d is one XBCH per hardware-stage
         // variant.
@@ -555,6 +610,19 @@ Result<XboxShaderContainer> XboxShaderContainer::Parse(std::span<const std::uint
         {
             container.m_notes.push_back("FSSM carries no program that validates");
             continue;
+        }
+
+        if (container.m_programs.empty())
+        {
+            for (const XboxProgram& record : records)
+            {
+                if (record.signatureBytes != 0)
+                {
+                    container.m_notes.push_back("FSSM code begins " + Hex(record.signatureBytes)
+                                                + " bytes into its blob (signature)");
+                    break;
+                }
+            }
         }
 
         sawProgram = true;

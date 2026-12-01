@@ -39,6 +39,9 @@ struct XboxProgram
     std::uint32_t stream = 0;
     std::uint32_t codeOffset = 0;
     std::uint32_t codeSize = 0;
+    // Bytes of per-program signature before the first instruction. Retail packs
+    // place a 24-byte signature at the start of the record's code blob.
+    std::uint32_t signatureBytes = 0;
     bool wave32 = false;
     std::uint32_t vgprCount = 0;
     std::uint32_t sgprCount = 0;
