@@ -17,6 +17,8 @@ namespace {
 constexpr std::uint32_t kThreadIdOpcode = 93;
 constexpr std::uint32_t kCreateHandleOpcode = 57;
 constexpr std::uint32_t kBufferStoreOpcode = 69;
+constexpr std::uint32_t kBufferLoadOpcode = 68;
+constexpr std::uint32_t kCountBitsOpcode = 31;
 constexpr std::uint8_t kResourceClassUav = 1;
 
 Diagnostic MakeError(std::string code, std::string message, std::uint32_t offset)
@@ -314,6 +316,12 @@ private:
             case IL::UnaryOp::Neg:
                 Push(instruction, Instructions::Create(InstructionId::Neg, *value));
                 return {};
+            case IL::UnaryOp::PopCount:
+                // dx.op.unaryBits.i32 with Countbits = 31 (DxilConstants.h): the unary bit
+                // operations share one dx.op entry point and select with the opcode.
+                Push(instruction, Instructions::Call("dx.op.unaryBits.i32", TypeId::I32,
+                                                     Value::ConstantInt(kCountBitsOpcode, TypeId::I32), *value));
+                return {};
             default:
                 return std::unexpected(MakeError("SR-DXIL-005", "unary operator is not modelled", 0));
             }
@@ -479,6 +487,33 @@ private:
                 }
 
                 Push(instruction, Instructions::Load(TypeId::I32, address));
+                return {};
+            }
+
+            if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::TestBufferLoad))
+            {
+                // The same one structured buffer at u0, read instead of written:
+                // dx.op.bufferLoad.i32 takes the handle, the element index and a
+                // byte offset into the element.
+                if (instruction.operands.size() < 1)
+                    return std::unexpected(MakeError("SR-DXIL-014", "test buffer load needs an index", 0));
+
+                const auto offset = Operand(function, instruction.operands[0]);
+                if (!offset)
+                    return std::unexpected(offset.error());
+
+                m_program.testBuffer = true;
+
+                const auto handle = Instructions::Call(
+                    "dx.op.createHandle", TypeId::Handle, Value::ConstantInt(kCreateHandleOpcode, TypeId::I32),
+                    Value::ConstantInt(kResourceClassUav, TypeId::I8), Value::ConstantInt(0, TypeId::I32),
+                    Value::ConstantInt(0, TypeId::I32), Value::ConstantInt(0, TypeId::I1));
+                PushRaw(instruction, handle);
+
+                Push(instruction, Instructions::Call(
+                                      "dx.op.bufferLoad.i32", TypeId::I32,
+                                      Value::ConstantInt(kBufferLoadOpcode, TypeId::I32), handle, *offset,
+                                      Value::ConstantInt(0, TypeId::I32)));
                 return {};
             }
 
