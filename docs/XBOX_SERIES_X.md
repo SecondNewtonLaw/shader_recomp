@@ -168,7 +168,7 @@ optimisation, not the contract.
 | Stages | `GLCompute`, `Vertex`, `Fragment` and legacy `Geometry` with IO variables, interpolation decorations, exports and vertex emission; multi-block functions still use the dispatcher fallback when the CFG is not reducible | NGG mesh, tessellation |
 | Waves | thread ids as `LocalInvocationId`, compare masks as `OpGroupNonUniformBallot` (wave32 or wave64 masks), `v_readfirstlane` as `OpGroupNonUniformBroadcastFirst`, one-lane interpreter model | per-lane EXEC predication of stores, `v_readlane`/`v_writelane`, `ds_swizzle`, quad ops |
 | Resources | one test buffer at set 0 binding 0 (`--test-abi`); T#/S# resolved to image and sampler bindings; image load/store/sample, size query, gather4, the coarse-derivative samples as gradient samples, the integer atomics (format stated by the pipeline, device-verified), an explicit level for `image_sample_l`/`image_sample_lz` the bias of `image_sample_b` the comparison of `image_sample_c`/`_c_l`/`_c_d`/`_c_cd`, the `_g16` packed gradient pair and the float min/max atomics, proved against a two-level image, a two-level depth surface and an R32_SFLOAT storage surface; the flat/global/scratch family is table-dispatched and covers every width the ISA defines (byte, short, dword, x2, x3, x4, d16) | T#/V#/S# decode, SRT/heap access, push constants, `get_lod` (needs a derivative group), descriptor formats |
-| Verification | the software device only. `tests/sweep.ps1` translates the corpus and sets the SwiftShader manifest; `tests/software.ps1` executes 72 of the modules there with 0 failures and skips 37 whose constructs that device does not implement (the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction); `tests/validated.ps1` runs a fixture with core, synchronization and best-practice validation and fails on any `Validation Error`; `tests/images.ps1` checks the level, bias, comparison, gradient and coarse-derivative samples against a two-level image and a two-level depth surface; `tests/atomics.ps1` covers the buffer atomics on the buffer the dispatch addresses. The tools refuse to create a device on a vendor GPU: a hung AMD driver took the desktop down while these probes ran, so `SR.ISAProbe` and the driver-ISA round trip no longer run at all | title shader pack sweep |
+| Verification | the software device only. `tests/sweep.ps1` translates the corpus and sets the SwiftShader manifest; `tests/software.ps1` executes 72 of the modules there with 0 failures and skips 37 whose constructs that device does not implement (the skip is decided by reading the module, because the device aborts the whole process rather than refusing an instruction); `tests/validated.ps1` runs a fixture with core, synchronization and best-practice validation and fails on any `Validation Error`; `tests/images.ps1` checks the level, bias, comparison, gradient and coarse-derivative samples against a two-level image and a two-level depth surface; `tests/flow.ps1` runs shaders whose control flow is the point - two counted loops with both branch directions, and a nested loop followed by a loop whose exit test sits in the middle - and compares the words they store against the values their source computes (1003/106 and 20/6/4); `tests/atomics.ps1` covers the buffer atomics on the buffer the dispatch addresses. The tools refuse to create a device on a vendor GPU: a hung AMD driver took the desktop down while these probes ran, so `SR.ISAProbe` and the driver-ISA round trip no longer run at all | title shader pack sweep |
 
 ## 6. Roadmap
 
@@ -620,6 +620,17 @@ Each phase ends with something executable, not with a table entry.
    transitioned before a descriptor reads them, and the objects are destroyed.
    The gate reports whatever the layer says and fails on a single error; today it
    reports none for `gfx1030/imagecd`, with the words 101.0, 1.0, 101.0.
+   The control-flow gate found a backend defect the image fixtures could not:
+   `gfx1030/flow2` needs an inner loop nested in an outer one, and a pointer value
+   (an `alloca`'s result, or a phi of pointers) crosses a block boundary there. The
+   emitter spilled every value whose definition sits in another block into a
+   Function-class variable, and a variable whose pointee is a pointer is illegal in
+   Logical addressing - the module failed validation with
+   `%64 = OpVariable %_ptr_Function__ptr_Function_uint Function`. Pointers are no
+   longer spilled: an alloca already names one variable for the whole function and a
+   phi of pointers is an SSA value that dominates its uses, so both reach every use
+   without a copy. That is the first defect in the structuring and spilling path
+   that any fixture has exposed, and it needed a nested loop to appear.
    The same pass removed a decoding fiction: sixteen MIMG table entries claimed
    opcodes 162..239 for the packed-half sample family, but the packed-half
    gradient is a modifier bit rather than an opcode - llvm assembles

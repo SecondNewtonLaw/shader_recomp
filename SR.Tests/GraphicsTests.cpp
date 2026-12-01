@@ -1897,6 +1897,56 @@ TEST_CASE("a comparison gradient sample with an offset reads its gradient pair",
 #endif
 }
 
+TEST_CASE("a nested loop and a mid-loop exit reach the buffer", "[gfx][flow]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("flow2.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the nested-loop fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(4, 0u);
+    options.userDataFromPush = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+    REQUIRE(module->functions.at(0).blocks.size() > 1u);
+
+    // The three results are uniform: the model runs one invocation, so a wrong
+    // branch order or a dropped inner loop shows up as a wrong word.
+    const auto execution = SR::IL::Interpret(*module, SR::IL::ExecutionOptions{});
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    REQUIRE(execution->buffer.at(0) == 20u);
+    REQUIRE(execution->buffer.at(1) == 6u);
+    REQUIRE(execution->buffer.at(2) == 4u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a packed-half gradient widens into the gradient pair", "[gfx][image]")
 {
 #if !defined(SR_CORPUS_ROOT)

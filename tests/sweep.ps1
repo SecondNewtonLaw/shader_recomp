@@ -143,6 +143,7 @@ foreach ($case in $cases) {
         "imagesamplecb" = @("--test-abi", "--user-data-push", "12")
         "imagemsaa" = @("--test-abi", "--user-data-push", "12")
         "imagesampleg16" = @("--test-abi", "--user-data-push", "12")
+        "flow2" = @("--test-abi")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")
         "meshngg" = @("--test-abi", "--mesh", "--gs-output-registers", "2")

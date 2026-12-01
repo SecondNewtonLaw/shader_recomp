@@ -2628,6 +2628,16 @@ private:
                 m_blockUses[block].push_back(value);
         };
 
+        // A pointer needs no spill variable, and must not get one: Logical
+        // addressing only lets a Function-class variable hold a value that is not
+        // a pointer. An alloca's result already names one variable for the whole
+        // function, and a phi of pointers is an SSA value that dominates the
+        // blocks using it, so both reach every use without a copy.
+        const auto isPointer = [&](IL::ValueId value) {
+            const IL::TypeId type = function.values[value].type;
+            return type != IL::InvalidType && m_module.types.Get(type).kind == IL::TypeKind::Pointer;
+        };
+
         for (IL::BlockId block = 0; block < function.blocks.size(); ++block)
         {
             const IL::Block& body = function.blocks[block];
@@ -2635,8 +2645,9 @@ private:
             {
                 if (instruction.op == IL::Op::Phi && !instruction.results.empty())
                 {
-                    m_spilled[instruction.results[0]] = true;
                     m_isPhi[instruction.results[0]] = true;
+                    if (!isPointer(instruction.results[0]))
+                        m_spilled[instruction.results[0]] = true;
                 }
 
                 for (const IL::ValueId operand : instruction.operands)
@@ -2663,7 +2674,10 @@ private:
                 if (definition.kind != IL::ValueKind::Instruction)
                     continue;
                 if (m_isPhi[value] || definition.block != block)
-                    m_spilled[value] = true;
+                {
+                    if (!isPointer(value))
+                        m_spilled[value] = true;
+                }
             }
         }
 
