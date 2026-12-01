@@ -10,6 +10,7 @@
 #include <zlib.h>
 
 #include "SR/Frontend/Container/DxbcContainer.hpp"
+#include "SR/Frontend/Container/DxilProgram.hpp"
 
 // Layouts follow two independent readings of retail shader packs:
 //
@@ -439,7 +440,17 @@ bool XboxShaderContainer::Probe(std::span<const std::uint8_t> bytes) noexcept
         return false;
 
     const DxbcChunk* dxil = container->Find("DXIL");
-    return dxil != nullptr && FindXdat(dxil->data).has_value();
+    if (dxil == nullptr || !FindXdat(dxil->data).has_value())
+        return false;
+
+    // A console DXIL container keeps an XDAT block in its DXIL part too, but its
+    // program header addresses an LLVM bitstream, and the machine code this
+    // container carries never is one. The bitstream is what tells them apart.
+    if (DxilProgram::HasBitcode(dxil->data))
+        return false;
+
+    const DxbcChunk* stat = container->Find("STAT");
+    return stat == nullptr || !DxilProgram::HasBitcode(stat->data);
 }
 
 Result<XboxShaderContainer> XboxShaderContainer::Parse(std::span<const std::uint8_t> bytes)

@@ -6,6 +6,7 @@
 
 #include "SR/Common/ByteReader.hpp"
 #include "SR/Frontend/Container/DxbcContainer.hpp"
+#include "SR/Frontend/Container/DxilProgram.hpp"
 
 // ProgramHeader/BitcodeHeader layout follows DXC's DxilContainer.h.
 namespace SR::Frontend {
@@ -72,6 +73,20 @@ Result<DecodedShader> DxilReader::Read(std::span<const std::uint8_t> bytes) cons
     if (!part)
         return std::unexpected(MakeError("SR-DXIL-001", "missing DXIL part", 0));
 
+    // A console container keeps an XDAT block in the DXIL part and repeats the
+    // program in STAT, so a part whose payload is not a bitstream is skipped
+    // rather than handed back as if it were code.
+    bool fromStat = false;
+    if (!DxilProgram::HasBitcode(part->data))
+    {
+        const DxbcChunk* stat = container->Find("STAT");
+        if (stat != nullptr && DxilProgram::HasBitcode(stat->data))
+        {
+            part = stat;
+            fromStat = true;
+        }
+    }
+
     if (part->data.size() < kProgramHeaderSize)
         return std::unexpected(MakeError("SR-DXIL-002", "truncated DXIL program header", part->offset));
 
@@ -110,6 +125,12 @@ Result<DecodedShader> DxilReader::Read(std::span<const std::uint8_t> bytes) cons
     const auto* begin = part->data.data() + bitcodeStart;
     const auto* end = part->data.data() + bitcodeEnd;
     shader.rawBytecode.assign(begin, end);
+
+    if (fromStat)
+    {
+        shader.notes.push_back("the program part is STAT; the DXIL part carries an XDAT block");
+        shader.architecture = "dxil-xbox";
+    }
 
     return shader;
 }

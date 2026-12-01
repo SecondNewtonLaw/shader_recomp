@@ -29,10 +29,30 @@ its resources through scalar registers, not through a host API binding table.
 
 ## 2. Shader delivery
 
-A shipped shader is a DXBC container whose `DXIL` part carries **machine code
+A shipped shader is a DXBC container whose program part carries **machine code
 instead of LLVM bitcode**. The PC-side parts (`SFI0`, `ISG1`, `OSG1`, `PSG1`,
 `PSV0`, `HASH`) are still present and still describe the input/output
 signatures, so they remain the authority on attribute rows.
+
+Two payloads have been observed behind that program header, and they are told
+apart by what the header addresses:
+
+| Payload | Program part | What the header points at |
+|---|---|---|
+| machine code | `DXIL` | a four-byte `NOBC` stub; the code is in XDAT as XBCH -> FSSM |
+| DXIL | `DXIL` | an LLVM bitstream (`BC C0 DE`); XDAT only carries metadata |
+
+The second shape is a console container that still ships LLVM bitcode - the
+retail title's first compute PSO is one (`dxil-ms-xb2`, 6.5, 5136 bytes). It
+repeats the program in `STAT`, but the two copies are not equivalent: the `DXIL`
+part's copy is the module with `define void @main()`, and the `STAT` copy is a
+declaration-only module carrying `!dx.resources`, `!dx.typeAnnotations` and
+`!dx.counters`. The program with the entry point's body is the one to lift.
+
+`SR.Frontend::DxilProgram::HasBitcode` is the discriminator: a part whose payload
+is not a bitstream is not a DXIL program, so `XboxShaderContainer::Probe` declines
+it and `DxilReader` takes the program from the `DXIL` part, falling back to `STAT`
+only when the `DXIL` part has no bitstream of its own.
 
 ```
 DXBC container

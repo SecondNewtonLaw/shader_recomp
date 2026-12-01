@@ -107,6 +107,32 @@ TEST_CASE("xbox container rejects a container without XDAT", "[xbox][container]"
 #endif
 }
 
+TEST_CASE("the machine-code probe declines a console DXIL program", "[xbox][reader]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    // Both containers are DXBC and both keep an XDAT block in the DXIL part; the
+    // difference is that this one's program header addresses an LLVM bitstream.
+    // Probing on XDAT alone made the machine-code reader claim it and report
+    // bitcode as an FSSM blob.
+    const auto bytes = ReadFile(std::filesystem::path(SR_CORPUS_ROOT) / "compiled" / "dxil" / "xbox" /
+                                "compute_partitioned_header.dxil");
+    if (bytes.empty())
+    {
+        SUCCEED("the console DXIL fixture is not present");
+        return;
+    }
+
+    REQUIRE_FALSE(SR::Frontend::XboxShaderContainer::Probe(bytes));
+
+    const auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    REQUIRE(shader->format == SR::Frontend::BinaryFormat::Dxil);
+    REQUIRE(shader->stage == SR::IL::Stage::Compute);
+#endif
+}
+
 TEST_CASE("xbox container and hsaco deliver the same shader", "[xbox][pipeline]")
 {
 #if !defined(SR_CORPUS_ROOT)

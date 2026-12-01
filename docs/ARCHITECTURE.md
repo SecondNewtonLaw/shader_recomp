@@ -391,6 +391,19 @@ The tests assert the container fields, read the blob back through
 `DxbcContainer::Parse` and `DxilReader`, and check that 6.6 maps to `0x00050066` and
 `0x106` while 69 is refused.
 
+#### Reading a console DXIL container
+
+The same program header also appears in a console container, where the `DXIL` part
+holds an XDAT metadata block and the program is repeated in `STAT`. That container
+is still DXIL, not the machine-code container `XboxShaderContainer` reads, and the
+two are told apart by what the program header addresses: an LLVM bitstream
+(`BC C0 DE`) or a `NOBC` stub with the code in XDAT. `DxilProgram::HasBitcode`
+answers that, `XboxShaderContainer::Probe` declines a part that answers yes, and
+`DxilReader` takes the `DXIL` part, falling back to `STAT` only when the `DXIL`
+part has no bitstream. Both copies exist in the retail fixture and they are not
+equivalent - the `DXIL` copy is the module with the entry point's body, the `STAT`
+copy is declaration-only - so the part that is read is asserted, not assumed.
+
 ## 8. Target graph
 
 Current backbone:

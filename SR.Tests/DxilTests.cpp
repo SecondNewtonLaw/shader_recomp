@@ -264,3 +264,44 @@ TEST_CASE("the shader model is mapped into the container and refused above the r
     REQUIRE_FALSE(refused.has_value());
     REQUIRE(refused.error().code == "SR-DXIL-020");
 }
+
+TEST_CASE("a console DXIL container is read as DXIL, not as machine code", "[dxil]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    // A retail compute shader dumped from the console: a DXBC container whose DXIL
+    // part holds an XDAT block and whose STAT part repeats the program. The
+    // machine-code reader looks for XDAT and would claim it, so this pins which
+    // reader wins and which part the bitcode comes from.
+    const auto bytes = ReadFile(std::filesystem::path(SR_CORPUS_ROOT) / "compiled" / "dxil" / "xbox" /
+                                "compute_partitioned_header.dxil");
+    if (bytes.empty())
+    {
+        SUCCEED("the console fixture is not present");
+        return;
+    }
+
+    const auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    std::string error;
+    if (!shader)
+        error = SR::ToString(shader.error());
+    INFO(error);
+    REQUIRE(shader.has_value());
+
+    // Not the XDAT machine-code container: the program header addresses an LLVM
+    // bitstream, which is what DXIL is.
+    REQUIRE(shader->format == SR::Frontend::BinaryFormat::Dxil);
+    REQUIRE(shader->stage == SR::IL::Stage::Compute);
+    REQUIRE(shader->programVersion == 0x00050065u);
+    REQUIRE(shader->shaderModel == 0x0065u);
+
+    // The DXIL part's program header addresses the module with the entry point in
+    // it; the STAT part holds a declaration-only copy. The one with code wins.
+    REQUIRE(shader->rawBytecode.size() == 2028u);
+    REQUIRE(shader->rawBytecode[0] == 'B');
+    REQUIRE(shader->rawBytecode[1] == 'C');
+    REQUIRE(shader->rawBytecode[2] == 0xC0);
+    REQUIRE(shader->rawBytecode[3] == 0xDE);
+#endif
+}
