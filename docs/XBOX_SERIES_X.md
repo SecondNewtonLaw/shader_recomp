@@ -683,6 +683,25 @@ Each phase ends with something executable, not with a table entry.
    Note that `s_wqm_b32`/`b64` and `v_perm_b32` already appear in the table at SOP1
    28/29 and VOP3 580 - the numbers of a later generation - so the base table needs
    them at 9/10 and 836 for this content.
+   The pack sweep after the image-addressing, VOP3P and med3 work reads:
+   `SR-GFX-LIFT-099` 105 (a 64-bit read of EXEC or VCC), `vop3 834` 74
+   (`v_interp_p1ll_f16`, a vertex attribute fetch in the NGG stage), `SR-GFX-LIFT-082`
+   62 (a descriptor loaded from memory with `s_load`), `SR-GFX-LIFT-004` 25 (a branch
+   target that is not an instruction boundary), `vop2 45` 19, `sop1 33` 17
+   (`s_swappc_b64`), `vop3 865` 13 (`v_writelane_b32`), `SR-GFX-LIFT-041` 11,
+   `vop2 33` 10, `vop3 136` 10 (`v_cmp_class_f32`), `vop3 320` 9, `vop2 0` 8,
+   `sop1 58` 8 (`s_andn2_wrexec_b64`). One shader of the 396 translates end to end.
+   Three of those are architectural rather than tabular, and the reason matters:
+   the descriptor heap cannot be solved by the lifter at all, because the T#/V# is a
+   run-time value loaded from memory and SPIR-V requires image descriptors at
+   pipeline creation - it needs either a binding map from the title's runtime or
+   bindless descriptor arrays, which the IL does not model; `v_interp_p1ll_f16` in
+   these shaders is attribute fetch for the ES/NGG stage, not pixel interpolation,
+   so it needs that stage model and cannot be checked on a device without a mesh
+   pipeline; and the 64-bit EXEC/VCC reads need a decision about what a mask means
+   in a one-invocation model (the invocation's lane bit, or an opaque round-trip
+   value), because the second choice can be silently wrong for a shader that tests
+   a bit.
    Below the decode gaps sit the lift gaps: `SR-GFX-LIFT-041` (11) and
    `SR-GFX-LIFT-012` (5) are register-form limits, and `SR-GFX-LIFT-091` (3) is
    the descriptor heap -
