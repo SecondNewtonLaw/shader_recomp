@@ -410,7 +410,11 @@ private:
         {
             if (instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::SpecialReg) ||
                 instruction.payload == IL::NoPayload)
-                return std::unexpected(MakeError("SR-DXIL-007", "intrinsic is not modelled", 0));
+                return std::unexpected(MakeError(
+                    "SR-DXIL-007",
+                    "intrinsic is not modelled: " +
+                        std::string(IL::ToString(static_cast<IL::IntrinsicId>(instruction.subop))),
+                    0));
             const auto* payload =
                 std::get_if<IL::SpecialRegPayload>(&m_module.payloads.Get(instruction.payload));
             if (payload == nullptr)

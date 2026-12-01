@@ -344,6 +344,11 @@ widens it, and a branch condition is compared with zero when it is not already i
 `--dxil <out.ll>` writes the text. What the backend refuses it refuses with a
 diagnostic naming the IL operation: resources, image access, atomics, calls and the
 unmodelled intrinsics are not lowered yet, and the stage is compute only. The
+intrinsic refusal names the intrinsic, which is what turns the corpus wall into a
+list: over the 91 `gfx1030` fixtures, `--dxbc` produces a container for 3, and the
+main body of refusals is the descriptor heap the lifter still refuses (29 + 11),
+then `test.buffer-store` (13) and `local.store` (11) - a UAV and groupshared
+access - and the unary math forms (7). The
 checked-in test builds a program through the wrapper, lowers `gfx1030/loop`, and
 asserts the entry point, the `dx.op` declaration and the metadata; the emitted text
 for that fixture assembles with `llvm-as` (exit 0) and round-trips through
