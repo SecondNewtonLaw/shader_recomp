@@ -58,6 +58,7 @@ Start with `docs/ARCHITECTURE.md` and `docs/IL_ARCHITECTURE.md`; they are the no
 | `docs/ISA_SURVEY.md` | NVIDIA/AMD/Intel common constraints and differences |
 | `docs/GFX_ISA_LINEAGE.md` | Base-plus-delta decoder model, measured generation diffs |
 | `docs/DIVERGENCE_TESTING.md` | Oracle ladder T0-T4, test ABI, comparison policy |
+| `docs/DXIL_VA_BINDING.md` | The VA-to-handle binding the layer supplies, and the DXIL shapes the rewrite needs |
 | `docs/reviews/0001-dispatch-instruction-overhead.md` | Why the loop emits 29 instead of 7 instructions |
 | `docs/XBOX_SERIES_X.md` | Xbox Series X|S container format, execution model and the roadmap to SPIR-V |
 | `docs/coverage.html` | Generated instruction coverage graph |
