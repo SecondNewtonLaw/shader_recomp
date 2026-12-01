@@ -552,25 +552,33 @@ Each phase ends with something executable, not with a table entry.
    `image_msaa_load` is not an opcode at all. The assembler encodes it as
    `IMAGE_LOAD` - opcode 0, the same as a plain load - with the `2D_MSAA`
    dimension, and the table carried a fabricated entry at opcode 128 that no
-   encoding produces; it also claimed an opcode that belongs to another MIMG
-   instruction. That entry is gone, and the lift now recognises the form from the
+   encoding produces; it also claimed a number belonging to another MIMG
+   instruction. That entry is gone, and the lift recognises the form from the
    decoded dimension: a 2D_MSAA load reads samples, its dmask bits name samples
    rather than components, and SPIR-V reads one sample per `OpImageRead` through a
-   `Sample` operand.
-   It is refused with `SR-GFX-LIFT-107` for a plumbing reason, not a semantic one.
-   The declaration and the read were written - `OpTypeImage` with the MS operand
-   set to 1 and format R32f, `OpImageRead` with the `Sample` image operand - and
-   SPIR-V then requires the `StorageImageMultisample` capability. The emitter does
-   not get that capability into the module: adding `Op(OpCapability, {25})` next
-   to `OpCapability Shader`, even unconditionally, leaves the words without it,
-   while the surrounding capability statements do reach them, and the header code
-   demonstrably runs (a temporary print at the same site fires twice per emit).
-   That is an emitter-path question to answer with the words in hand, so the
-   lift is refused and the measured encoding recorded rather than shipped with a
-   module that fails validation. The harness side is also part-written and
-   reverted: a four-sample storage surface needs a multisampled view, the
-   `shaderStorageImageMultisample` feature, and a clear rather than an upload,
-   because a buffer-to-image copy cannot address a sample.
+   `Sample` operand. The third address dword, which the ISA calls a
+   "user-specified fragment ID", is left unused.
+   Three capability numbers had to be measured rather than recalled. `spirv-as`
+   says `StorageImageMultisample` is **27** - not the 25 I wrote first, which
+   validated cleanly as another capability while leaving the multisample image
+   illegal, which is why the module looked correct and failed: the emission was
+   right and the number was wrong. `StorageImageReadWithoutFormat` is 55, and
+   SwiftShader *aborts* on it ("Unsupported capability 55", then
+   `texelSize: 0`), so an unknown-format surface is not runnable here. Vulkan
+   also requires `OpImageRead`'s result to have four components
+   (VUID-StandaloneSpirv-Result-04780), so the declaration keeps the R32f format
+   and the read returns the four-component texel, taking component zero of the
+   sample.
+   `SR.VkRun --msaa` binds a 4x `R32_SFLOAT` surface cleared to 0.5 with
+   `shaderStorageImageMultisample` enabled, and `gfx1030/imagemsaa` reads four
+   samples of it. On the software device the four words are 0.5 each and
+   validation reports no error. The clear is the only seeding available: a
+   buffer-to-image copy cannot address a sample of a multisampled image, so the
+   fixture proves the sample reads happen, not that a different sample index
+   returns a different texel.
+   The coverage counter cannot see this instruction: it counts table entries, and
+   `image_msaa_load` has none because it is not an opcode. Like `exp` and
+   `v_interp_p1/p2`, it is lifted and invisible.
    The clamp on a gradient sample is refused with `SR-GFX-LIFT-104`. The clamp
    is a ceiling on the level and SPIR-V states only a floor (`MinLod`); the
    implicit-level clamp forms still lift in a compute stage because the level

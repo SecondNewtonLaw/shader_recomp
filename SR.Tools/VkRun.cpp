@@ -149,9 +149,16 @@ Device CreateDevice(VkInstance instance)
             if (atomicFloatMinMax || atomicImageMinMax)
                 enabledExtensions.push_back(VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME);
 
+            // A multisampled storage image whose format the module does not
+            // state needs both of these core features.
+            VkPhysicalDeviceFeatures features{};
+            features.shaderStorageImageMultisample = queried.features.shaderStorageImageMultisample;
+            features.shaderStorageImageReadWithoutFormat = queried.features.shaderStorageImageReadWithoutFormat;
+
             VkDeviceCreateInfo deviceInfo{};
             deviceInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
             deviceInfo.pNext = &features12;
+            deviceInfo.pEnabledFeatures = &features;
             deviceInfo.queueCreateInfoCount = 1;
             deviceInfo.pQueueCreateInfos = &queueInfo;
             deviceInfo.enabledExtensionCount = static_cast<std::uint32_t>(enabledExtensions.size());
@@ -227,7 +234,7 @@ int main(int argc, char** argv)
     if (argc < 2)
     {
         std::cerr << "usage: SR.VkRun <module.spv> [words] [--push d0,d1,...] [--vsharp N] [--init d0,d1,...] "
-                     "[--mesh]\n";
+                     "[--mesh] [--msaa]\n";
         return 2;
     }
 
@@ -236,6 +243,10 @@ int main(int argc, char** argv)
     std::vector<std::uint32_t> initialValues(64, 0);
     std::uint32_t vsharpAt = 0xFFFFFFFFu;
     bool meshPipeline = false;
+    // Bind a 4x multisampled surface at binding 1 instead of the plain storage
+    // one: a multisampled read selects a sample, which a single-sample view
+    // cannot express.
+    bool msaaRequested = false;
     int argumentStart = 2;
     for (int i = 2; i < argc; ++i)
     {
@@ -255,6 +266,11 @@ int main(int argc, char** argv)
         if (argument == "--mesh")
         {
             meshPipeline = true;
+            continue;
+        }
+        if (argument == "--msaa")
+        {
+            msaaRequested = true;
             continue;
         }
         if (argument == "--vsharp" && i + 1 < argc)
@@ -589,6 +605,72 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    // The multisampled surface. It is cleared rather than uploaded: a
+    // buffer-to-image copy cannot address a sample, so the harness shows that a
+    // sample read returns the cleared texel rather than that samples differ.
+    VkImage msaaImage = VK_NULL_HANDLE;
+    VkDeviceMemory msaaMemory = VK_NULL_HANDLE;
+    VkImageView msaaView = VK_NULL_HANDLE;
+    if (msaaRequested)
+    {
+        VkImageCreateInfo msaaInfo{};
+        msaaInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        msaaInfo.imageType = VK_IMAGE_TYPE_2D;
+        msaaInfo.format = VK_FORMAT_R32_SFLOAT;
+        msaaInfo.extent = {imageExtent, imageExtent, 1};
+        msaaInfo.mipLevels = 1;
+        msaaInfo.arrayLayers = 1;
+        msaaInfo.samples = VK_SAMPLE_COUNT_4_BIT;
+        msaaInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        msaaInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        msaaInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vkCreateImage(device.logical, &msaaInfo, nullptr, &msaaImage) != VK_SUCCESS)
+        {
+            std::cerr << "cannot create the multisampled image\n";
+            return 1;
+        }
+
+        VkMemoryRequirements msaaRequirements{};
+        vkGetImageMemoryRequirements(device.logical, msaaImage, &msaaRequirements);
+        std::uint32_t msaaMemoryType = 0xFFFFFFFFu;
+        for (std::uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i)
+        {
+            if ((msaaRequirements.memoryTypeBits & (1u << i)) != 0 &&
+                (memoryProperties.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0)
+            {
+                msaaMemoryType = i;
+                break;
+            }
+        }
+        if (msaaMemoryType == 0xFFFFFFFFu)
+        {
+            std::cerr << "no device-local memory type for the multisampled image\n";
+            return 1;
+        }
+        VkMemoryAllocateInfo msaaAllocate{};
+        msaaAllocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        msaaAllocate.allocationSize = msaaRequirements.size;
+        msaaAllocate.memoryTypeIndex = msaaMemoryType;
+        if (vkAllocateMemory(device.logical, &msaaAllocate, nullptr, &msaaMemory) != VK_SUCCESS)
+        {
+            std::cerr << "cannot allocate the multisampled image\n";
+            return 1;
+        }
+        vkBindImageMemory(device.logical, msaaImage, msaaMemory, 0);
+
+        VkImageViewCreateInfo msaaViewInfo{};
+        msaaViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        msaaViewInfo.image = msaaImage;
+        msaaViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        msaaViewInfo.format = VK_FORMAT_R32_SFLOAT;
+        msaaViewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(device.logical, &msaaViewInfo, nullptr, &msaaView) != VK_SUCCESS)
+        {
+            std::cerr << "cannot create the multisampled view\n";
+            return 1;
+        }
+    }
+
     VkImageViewCreateInfo imageViewInfo{};
     imageViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     imageViewInfo.image = image;
@@ -749,7 +831,7 @@ int main(int argc, char** argv)
     write.pBufferInfo = &bufferDescriptor;
 
     VkDescriptorImageInfo imageDescriptor{};
-    imageDescriptor.imageView = storageView;
+    imageDescriptor.imageView = msaaView != VK_NULL_HANDLE ? msaaView : storageView;
     imageDescriptor.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
     VkWriteDescriptorSet imageWrite{};
@@ -1009,6 +1091,45 @@ int main(int argc, char** argv)
                          nullptr,
                          1,
                          &toGeneral);
+    if (msaaRequested)
+    {
+        VkImageMemoryBarrier msaaToClear = toGeneral;
+        msaaToClear.image = msaaImage;
+        msaaToClear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        msaaToClear.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        msaaToClear.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        msaaToClear.srcAccessMask = 0;
+        msaaToClear.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &msaaToClear);
+
+        VkClearColorValue msaaClear{};
+        msaaClear.float32[0] = 0.5f;
+        msaaClear.float32[1] = 0.5f;
+        msaaClear.float32[2] = 0.5f;
+        msaaClear.float32[3] = 0.5f;
+        const VkImageSubresourceRange msaaRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(command, msaaImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &msaaClear, 1, &msaaRange);
+
+        VkImageMemoryBarrier msaaToShader = toGeneral;
+        msaaToShader.image = msaaImage;
+        msaaToShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        msaaToShader.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        msaaToShader.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        msaaToShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        msaaToShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(command,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             meshPipeline ? VK_PIPELINE_STAGE_MESH_SHADER_BIT_EXT
+                                          : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0,
+                             0,
+                             nullptr,
+                             0,
+                             nullptr,
+                             1,
+                             &msaaToShader);
+    }
     VkImageMemoryBarrier storageToClear = toGeneral;
     storageToClear.image = storageImage;
     storageToClear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1125,6 +1246,12 @@ int main(int argc, char** argv)
     const auto* values = static_cast<const std::uint32_t*>(mapped);
     for (std::uint32_t i = 0; i < wordCount; ++i)
         std::cout << values[i] << (i + 1 == wordCount ? '\n' : ' ');
+    if (msaaView != VK_NULL_HANDLE)
+    {
+        vkDestroyImageView(device.logical, msaaView, nullptr);
+        vkDestroyImage(device.logical, msaaImage, nullptr);
+        vkFreeMemory(device.logical, msaaMemory, nullptr);
+    }
     vkDestroyImageView(device.logical, storageView, nullptr);
     vkDestroyImage(device.logical, storageImage, nullptr);
     vkFreeMemory(device.logical, storageMemory, nullptr);

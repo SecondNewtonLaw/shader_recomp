@@ -230,3 +230,28 @@ if ($cbWords.Count -lt 2 -or $cbWords[0] -ne "1065353216" -or $cbWords[1] -ne "0
 }
 
 Write-Host "PASS: image_sample_c_b let a bias of 1.0 select level 1 (true) and a bias of 0.0 stay at level 0 (false)"
+
+# image_msaa_load: IMAGE_LOAD with the 2D_MSAA dimension, four dmask bits asking
+# for four samples. The harness binds a 4x multisampled R32f surface cleared to
+# 0.5, so each sample read returns that texel; a copy cannot write one sample of a
+# multisampled image, so this shows the reads rather than which sample they select.
+$msaaFixture = Join-Path $root "tests/corpus/gfx1030/imagemsaa.hsaco"
+$msaaTranslated = Join-Path ([System.IO.Path]::GetTempPath()) "sr_imagemsaa.spv"
+& $compiler --arch gfx1030 --stage compute --test-abi --user-data-push 12 --spirv $msaaTranslated $msaaFixture *> $null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the multisampled fixture did not translate"
+    exit 1
+}
+$msaaRun = & $vkrun $msaaTranslated 4 --msaa 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "FAIL: the multisampled fixture did not run: $msaaRun"
+    exit 1
+}
+$msaaWords = @((($msaaRun -split '\s+') | Where-Object { $_ -match '^\d+$' }))
+if ($msaaWords.Count -lt 4 -or $msaaWords[0] -ne "1056964608" -or $msaaWords[1] -ne "1056964608" -or
+    $msaaWords[2] -ne "1056964608" -or $msaaWords[3] -ne "1056964608") {
+    Write-Host "FAIL: expected four sample reads of 0.5 (1056964608), got '$($msaaWords -join ' ')'"
+    exit 1
+}
+
+Write-Host "PASS: image_msaa_load read four samples of the multisampled surface through OpImageRead's Sample operand"

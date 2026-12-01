@@ -316,6 +316,9 @@ struct ImageAccessDesc
     bool hasOffset = false;
     std::int8_t offsetX = 0;
     std::int8_t offsetY = 0;
+    // A multisampled storage read: `component` selects the sample and SPIR-V
+    // reads it through OpImageRead's Sample operand.
+    bool multisampled = false;
     // The read-modify-write, when the access is an atomic.
     bool atomic = false;
     AtomicKind atomicKind = AtomicKind::Add;

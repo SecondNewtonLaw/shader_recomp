@@ -1897,6 +1897,87 @@ TEST_CASE("a comparison gradient sample with an offset reads its gradient pair",
 #endif
 }
 
+TEST_CASE("a multisampled load reads one sample per dmask bit", "[gfx][image]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("imagemsaa.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the multisampled fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData.assign(12, 0u);
+    options.userDataFromPush = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // image_msaa_load is IMAGE_LOAD with the 2D_MSAA dimension: one read per
+    // dmask bit, each naming its own sample.
+    std::size_t samples = 0;
+    for (const SR::IL::Function& function : module->functions)
+    {
+        for (const SR::IL::Block& block : function.blocks)
+        {
+            for (const SR::IL::Instruction& instruction : block.body)
+            {
+                if (instruction.op != SR::IL::Op::Intrinsic ||
+                    instruction.subop != static_cast<std::uint16_t>(SR::IL::IntrinsicId::ImageLoad))
+                    continue;
+                const auto* access = instruction.payload != SR::IL::NoPayload
+                                         ? std::get_if<SR::IL::ImageAccessDesc>(
+                                               &module->payloads.Get(instruction.payload))
+                                         : nullptr;
+                REQUIRE(access != nullptr);
+                REQUIRE(access->multisampled);
+                REQUIRE(access->binding == 1u);
+                REQUIRE(access->component == samples);
+                REQUIRE(instruction.operands.size() == 2u);
+                ++samples;
+            }
+        }
+    }
+    REQUIRE(samples == 4u);
+
+    // The model holds one texel, so all four sample reads return it.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.imageExtents[1] = {4, 4};
+    const std::uint64_t texel = (1ull << 40);
+    executionOptions.images[texel] = {0x3F000000u, 0x3F000000u, 0x3F000000u, 0x3F000000u};
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    for (std::uint32_t index = 0; index < 4; ++index)
+    {
+        INFO("word " << index);
+        REQUIRE(execution->buffer.at(index) == 0x3F000000u);
+    }
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a comparison sample with a bias carries both operands", "[gfx][image]")
 {
 #if !defined(SR_CORPUS_ROOT)

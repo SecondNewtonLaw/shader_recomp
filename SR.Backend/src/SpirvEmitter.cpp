@@ -535,6 +535,32 @@ public:
     }
 
 private:
+    // True when an image access reads a sample, which needs the
+    // StorageImageMultisample capability. Taken before the capability section is
+    // written, because a capability appended later does not reach the module.
+    [[nodiscard]] static bool UsesMultisampledImage(const IL::Module& module)
+    {
+        for (const IL::Function& function : module.functions)
+        {
+            for (const IL::Block& block : function.blocks)
+            {
+                for (const IL::Instruction& instruction : block.body)
+                {
+                    if (instruction.op != IL::Op::Intrinsic || instruction.payload == IL::NoPayload)
+                        continue;
+                    if (instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::ImageLoad) &&
+                        instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::ImageSample))
+                        continue;
+                    const auto* access =
+                        std::get_if<IL::ImageAccessDesc>(&module.payloads.Get(instruction.payload));
+                    if (access != nullptr && access->multisampled)
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
     [[nodiscard]] static bool UsesIntrinsic(const IL::Module& module, IL::IntrinsicId id)
     {
         for (const IL::Function& function : module.functions)
@@ -1393,6 +1419,9 @@ private:
         // float min/max, which needs a float pointee instead.
         bool atomicImage = false;
         bool floatAtomic = false;
+        // A multisampled storage read: declared 4x MSAA R32f and read one sample
+        // at a time through OpImageRead's Sample operand.
+        bool multisampled = false;
     };
     std::vector<ImageResource> m_images;
     std::uint32_t m_imageVec4 = 0;
@@ -1423,6 +1452,7 @@ private:
             image.atomicImage = access.atomic;
             image.floatAtomic = access.atomic && (access.atomicKind == IL::AtomicKind::FMin ||
                                                   access.atomicKind == IL::AtomicKind::FMax);
+            image.multisampled = image.multisampled || access.multisampled;
             image.format = access.format;
             image.variable = NewId();
             if (access.sampled)
@@ -1580,8 +1610,9 @@ private:
             if (image.atomicImage && image.format == 0)
                 return std::unexpected(
                     EmitError("SR-SPV-106", "an atomic image needs a declared format"));
-            const std::uint32_t key =
-                image.atomicImage ? 0x10000u | image.format | (image.floatAtomic ? 0x20000u : 0u) : 0u;
+            const std::uint32_t key = image.atomicImage
+                                          ? 0x10000u | image.format | (image.floatAtomic ? 0x20000u : 0u)
+                                          : (image.multisampled ? 0x40000u : 0u);
             if (const auto it = storageTypes.find(key); it != storageTypes.end())
             {
                 image.imageType = it->second;
@@ -1594,7 +1625,17 @@ private:
             }
 
             image.imageType = NewId();
-            if (image.atomicImage)
+            if (image.multisampled)
+            {
+                // 4x MSAA, R32f, read as a four-component texel: Vulkan requires
+                // OpImageRead's result to have four components
+                // (VUID-StandaloneSpirv-Result-04780), and the sample is the first
+                // one. A known format keeps the module runnable on a device that
+                // does not implement StorageImageReadWithoutFormat.
+                Op(OpTypeImage, {image.imageType, *f32, 1 /* 2D */, 0 /* depth */, 0 /* arrayed */, 1 /* ms */,
+                                 2 /* sampled */, 3 /* R32f */});
+            }
+            else if (image.atomicImage)
             {
                 // An atomic needs an image whose pointee matches the operation -
                 // integer for the integer kinds, float for min/max - and the
@@ -1648,6 +1689,10 @@ private:
         m_words.push_back(0); // schema
 
         Op(OpCapability, {1}); // Shader
+        if (UsesMultisampledImage(m_module))
+        {
+            Op(OpCapability, {27}); // StorageImageMultisample
+        }
         if (UsesInt64(m_module))
             Op(OpCapability, {11}); // Int64
         if (UsesFloat16(m_module))
@@ -3706,11 +3751,27 @@ private:
                 Op(OpLoad, {image->imageType, loaded, image->variable});
 
                 const std::uint32_t texel = NewId();
-                Op(OpImageRead, {m_imageVec4, texel, loaded, coordinate});
-
-                const std::uint32_t component = NewId();
-                Op(OpCompositeExtract, {m_imageVec4Element, component, texel,
-                                        static_cast<std::uint32_t>(access->component & 3)});
+                std::uint32_t component = 0;
+                if (access->multisampled)
+                {
+                    // Sample is the image operand whose mask bit is 64, and its
+                    // operand is the sample the dmask bit named. The result is the
+                    // four-component texel Vulkan requires, so the component is
+                    // extracted from it as any other storage read.
+                    const auto sample = U32Constant(static_cast<std::uint32_t>(access->component & 3));
+                    if (!sample)
+                        return std::unexpected(sample.error());
+                    Op(OpImageRead, {m_imageVec4, texel, loaded, coordinate, 64u /* Sample */, *sample});
+                    component = NewId();
+                    Op(OpCompositeExtract, {m_imageVec4Element, component, texel, 0u});
+                }
+                else
+                {
+                    Op(OpImageRead, {m_imageVec4, texel, loaded, coordinate});
+                    component = NewId();
+                    Op(OpCompositeExtract, {m_imageVec4Element, component, texel,
+                                            static_cast<std::uint32_t>(access->component & 3)});
+                }
 
                 const IL::ValueId resultValue = instruction.results[0];
                 const auto resultType = EmitType(function.values[resultValue].type);
