@@ -1372,6 +1372,9 @@ struct Operand
     OperandKind kind = OperandKind::None;
     std::uint32_t value = 0;
     bool isInline = false; // value is an inline-constant index, not a register
+    // SDWA sub-dword selection: 0..3 byte lanes, 4..5 word lanes, 6 the whole
+    // register. The source sees the selected bits; a read applies it.
+    std::uint8_t sdwaSel = 6;
 };
 
 struct DecodedInstruction
@@ -1391,6 +1394,10 @@ struct DecodedInstruction
     std::uint8_t omod = 0;
     bool clamp = false;
     bool execMask = false; // V_CMPX updates EXEC in addition to VCC
+    // SDWA: the eight-byte VOP1/VOP2 form. Its control word holds the real source
+    // registers and the sub-dword selectors.
+    bool sdwa = false;
+    std::uint32_t sdwaControl = 0;
     std::uint8_t opSel = 0;    // VOP3P source-half selectors
     std::uint8_t opSelHi = 0;  // VOP3P high selector bits
     std::uint8_t negHi = 0;    // VOP3P high-half negate bits

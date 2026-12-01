@@ -436,7 +436,41 @@ private:
                               false);
     }
 
-    [[nodiscard]] Result<IL::ValueId> ReadValue(const Operand& operand, std::uint32_t pc)
+    // The selected sub-dword of a 32-bit value, zero-extended: bytes for
+    // selections 0..3 and words for 4..5. SDWA's extension and negation bits are
+    // refused before a lift gets here.
+    [[nodiscard]] IL::ValueId ExtractSubDword(IL::ValueId value, std::uint8_t sel, std::uint32_t pc)
+    {
+        const std::uint32_t shift = sel < 4 ? 8u * sel : 16u * (sel - 4);
+        const std::uint32_t mask = sel < 4 ? 0xFFu : 0xFFFFu;
+        const bool uniform = m_function.values[value].uniform;
+        IL::ValueId bits = Bitcast(m_module.types.U32(), value);
+        if (shift != 0)
+        {
+            const IL::ValueId amount = m_builder.ConstantU32(shift);
+            bits = m_builder.Emit(m_module.types.U32(),
+                                  IL::Op::Binary,
+                                  static_cast<std::uint16_t>(IL::BinaryOp::LShr),
+                                  {bits, amount},
+                                  {},
+                                  IL::NoPayload,
+                                  pc,
+                                  0,
+                                  uniform);
+        }
+        const IL::ValueId selected = m_builder.ConstantU32(mask);
+        return m_builder.Emit(m_module.types.U32(),
+                              IL::Op::Binary,
+                              static_cast<std::uint16_t>(IL::BinaryOp::And),
+                              {bits, selected},
+                              {},
+                              IL::NoPayload,
+                              pc,
+                              0,
+                              uniform);
+    }
+
+    [[nodiscard]] Result<IL::ValueId> ReadRawValue(const Operand& operand, std::uint32_t pc)
     {
         switch (operand.kind)
         {
@@ -469,6 +503,14 @@ private:
         default:
             return std::unexpected(LiftError("SR-GFX-LIFT-010", "operand is not a value", pc));
         }
+    }
+
+    [[nodiscard]] Result<IL::ValueId> ReadValue(const Operand& operand, std::uint32_t pc)
+    {
+        const auto value = ReadRawValue(operand, pc);
+        if (!value || operand.sdwaSel >= 6)
+            return value;
+        return ExtractSubDword(*value, operand.sdwaSel, pc);
     }
 
     [[nodiscard]] Result<IL::ValueId> InlineConstant(std::uint32_t index, std::uint32_t pc)
@@ -8990,6 +9032,8 @@ private:
         }
         case Op::S_SetregImm32B32:
             return LiftSetregImm32(instruction);
+        case Op::S_WqmB32:
+        case Op::S_WqmB64:
         case Op::S_Nop:
         case Op::S_Clause:
         case Op::S_InstPrefetch:
@@ -11422,8 +11466,33 @@ private:
         return {};
     }
 
+    // Only a whole-register, zero-padded SDWA destination is modelled: writing a
+    // byte or word lane has to preserve or pad the rest of the register, and the
+    // extension and output modifiers change the value. The fields that were
+    // measured are named; any bit outside them is refused rather than interpreted.
+    [[nodiscard]] Result<void> CheckSdwa(const DecodedInstruction& instruction)
+    {
+        if (!instruction.sdwa)
+            return {};
+
+        const std::uint32_t control = instruction.sdwaControl;
+        const std::uint32_t dstSel = (control >> 8) & 7u;
+        const std::uint32_t dstUnused = (control >> 11) & 3u;
+        constexpr std::uint32_t kKnownFields = 0xFFu | (7u << 8) | (3u << 11) | (7u << 16) | (7u << 24);
+        if (dstSel == 6u && dstUnused == 0u && (control & ~kKnownFields) == 0u)
+            return {};
+
+        return std::unexpected(LiftError(
+            "SR-GFX-LIFT-097",
+            "SDWA destination modifiers are not modelled (dst_sel " + std::to_string(dstSel) + ", dst_unused "
+                + std::to_string(dstUnused) + ")",
+            instruction.pc));
+    }
+
     [[nodiscard]] Result<void> LiftOne(const DecodedInstruction& instruction)
     {
+        if (const auto sdwa = CheckSdwa(instruction); !sdwa)
+            return std::unexpected(sdwa.error());
         if ((instruction.abs != 0 || instruction.neg != 0 || instruction.omod != 0 || instruction.clamp) &&
             !SupportsFloatModifiers(instruction.op))
         {
@@ -12492,6 +12561,8 @@ private:
             return LiftMemTime(instruction);
         case Op::S_SetregImm32B32:
             return LiftSetregImm32(instruction);
+        case Op::S_WqmB32:
+        case Op::S_WqmB64:
         case Op::S_Nop:
         case Op::S_Clause:
         case Op::S_InstPrefetch:

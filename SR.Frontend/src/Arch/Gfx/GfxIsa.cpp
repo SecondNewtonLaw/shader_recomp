@@ -181,6 +181,11 @@ constexpr std::array kGfx10 = {
     Make(Encoding::SopP, 27, Op::S_EndpgmSaved, "s_endpgm_saved", {}),
     Make(Encoding::SopP, 31, Op::S_CodeEnd, "s_code_end", {}),
     Make(Encoding::SopP, 33, Op::S_Clause, "s_clause", {OperandKind::Simm16}),
+    // SOP1 9/10 on RDNA2: the quad-mask writes. The table carried them at 28/29,
+    // which is a later generation's numbering, so this content decoded them as
+    // "unknown sop1 opcode".
+    Make(Encoding::Sop1, 9, Op::S_WqmB32, "s_wqm_b32", {OperandKind::Sdst, OperandKind::Ssrc}),
+    Make(Encoding::Sop1, 10, Op::S_WqmB64, "s_wqm_b64", {OperandKind::Sdst, OperandKind::Ssrc}),
     // Title content starts with this: it controls how far ahead the hardware
     // prefetches instructions, and has no dataflow.
     Make(Encoding::SopP, 32, Op::S_InstPrefetch, "s_inst_prefetch", {OperandKind::Simm16}),
@@ -6199,8 +6204,43 @@ Result<DecodedInstruction> Decode(std::span<const std::uint32_t> words, Arch arc
         instruction.dsGds = ((word0 >> 17) & 0x1) != 0;
     }
 
+    // A vector source of 249 (0xf9) names the SDWA form: the instruction is
+    // eight bytes, the source indices move into the control word with their
+    // sub-dword selectors, and word0 still carries the destination. Measured with
+    // llvm-mc on gfx1013, one field varied at a time: control[7:0] is src0,
+    // [10:8] dst_sel, [12:11] dst_unused, [18:16] src0_sel, [26:24] src1_sel.
+    const bool sdwa = (encoding == Encoding::Vop1 || encoding == Encoding::Vop2) && instruction.operandCount >= 2
+                   && instruction.operands[1].kind == OperandKind::Src && instruction.operands[1].value == 249;
+    if (sdwa)
+        ++literalWords;
+
     if (words.size() < baseWords + literalWords)
         return std::unexpected(Error("SR-GFX-005", "truncated literal", bytePc));
+
+    if (sdwa)
+    {
+        const std::uint32_t control = words[baseWords + literalWords - 1];
+        instruction.sdwa = true;
+        instruction.sdwaControl = control;
+
+        Operand& src0 = instruction.operands[1];
+        src0.kind = OperandKind::Vgpr;
+        src0.value = control & 0xFFu;
+        src0.isInline = false;
+        src0.sdwaSel = static_cast<std::uint8_t>((control >> 16) & 7u);
+
+        if (instruction.operandCount >= 3)
+        {
+            // The second source stays in word0 as a plain VGPR index; the decoder
+            // classified it by value, so undo that classification rather than
+            // trusting the class.
+            Operand& src1 = instruction.operands[2];
+            src1.kind = OperandKind::Vgpr;
+            src1.value = src1.value & 0xFFu;
+            src1.isInline = false;
+            src1.sdwaSel = static_cast<std::uint8_t>((control >> 24) & 7u);
+        }
+    }
 
     std::uint32_t literalIndex = 0;
     for (std::uint8_t i = 0; i < instruction.operandCount; ++i)
