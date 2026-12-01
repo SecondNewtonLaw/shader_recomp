@@ -540,6 +540,15 @@ constexpr std::array kGfx10 = {
          {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3P, 8, Op::V_PkMinI16, "v_pk_min_i16",
          {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
+    // VOP3P 32..34 on this generation: the mixed-precision FMA forms. They were
+    // in the table only for a later generation, so this content decoded them as
+    // unknown vop3p opcodes.
+    Make(Encoding::Vop3P, 32, Op::V_FmaMixF32, "v_fma_mix_f32",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
+    Make(Encoding::Vop3P, 33, Op::V_FmaMixloF16, "v_fma_mixlo_f16",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
+    Make(Encoding::Vop3P, 34, Op::V_FmaMixhiF16, "v_fma_mixhi_f16",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3P, 9, Op::V_PkMadU16, "v_pk_mad_u16",
          {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3P, 10, Op::V_PkAddU16, "v_pk_add_u16",
