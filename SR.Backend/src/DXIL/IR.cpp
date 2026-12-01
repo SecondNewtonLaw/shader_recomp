@@ -93,8 +93,14 @@ TypeId Instructions::ResultTypeOf(const InstructionData& data)
     case InstructionId::Unreachable:
         return TypeId::Void;
     case InstructionId::Call:
-    case InstructionId::Gep:
         return data.resultType;
+    case InstructionId::Gep:
+        // A GEP yields the address it computes, so its type is the base pointer's.
+        // Taking it from the field nobody sets made every GEP a void instruction,
+        // which dropped it from the value numbering and shifted every reference
+        // that followed it by one - the validator saw a function where the
+        // groupshared global should have been.
+        return data.operands.empty() ? TypeId::Void : data.operands.front().type;
     default:
         return data.operands.empty() ? data.resultType : data.operands.front().type;
     }

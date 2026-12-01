@@ -450,6 +450,38 @@ private:
         }
         case IL::Op::Intrinsic:
         {
+            if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::LocalStore) ||
+                instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::LocalLoad))
+            {
+                // The groupshared array is one global and the IL names a dword slot
+                // in it, so the address is a GEP and the access a load or store
+                // through address space 3.
+                if (instruction.operands.empty())
+                    return std::unexpected(MakeError("SR-DXIL-015", "groupshared access needs an index", 0));
+
+                const auto index = Operand(function, instruction.operands[0]);
+                if (!index)
+                    return std::unexpected(index.error());
+
+                m_program.usesGroupshared = true;
+
+                const auto address = Instructions::Create(InstructionId::Gep,
+                                                          Value::Global("@groupshared", 0), *index);
+                m_function->blocks[m_block].instructions.push_back(address);
+
+                if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::LocalStore))
+                {
+                    const auto value = Operand(function, instruction.operands[1]);
+                    if (!value)
+                        return std::unexpected(value.error());
+                    PushRaw(instruction, Instructions::Store(*value, address));
+                    return {};
+                }
+
+                Push(instruction, Instructions::Load(TypeId::I32, address));
+                return {};
+            }
+
             if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::TestBufferStore))
             {
                 // The test ABI binds one structured buffer at u0: the store takes

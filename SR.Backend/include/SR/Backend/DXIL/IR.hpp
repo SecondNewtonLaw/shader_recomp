@@ -311,6 +311,11 @@ public:
     // Whether the module binds the test ABI's buffer, which the resource metadata
     // and the pipeline state validation record both describe.
     bool testBuffer = false;
+    // Whether the module touches the groupshared array: one global in address
+    // space 3, whose storage the runtime sizes.
+    bool usesGroupshared = false;
+    // How many dwords that array holds.
+    std::uint32_t groupsharedDwords = 1024;
     // Whether the module does 64-bit integer arithmetic, which the validator
     // derives from the module and requires the flags and the feature part to state.
     bool usesInt64 = false;

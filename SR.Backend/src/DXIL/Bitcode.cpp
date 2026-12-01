@@ -37,6 +37,11 @@ constexpr std::uint64_t kFlagRawAndStructuredBuffers = 0x10ull;
 
 // The address space groupshared storage lives in.
 constexpr unsigned kGroupsharedSpace = 3;
+// Linkage code for an internal global. The bitcode encoding is not the
+// GlobalValue enum: getDecodedLinkage in BitcodeReader.cpp maps 3 to internal and
+// 7 to external weak, which is what this was, so the global was read as a weak
+// declaration rather than storage the module owns.
+constexpr unsigned kLinkageInternal = 3;
 constexpr std::uint64_t kFlagInt64Ops = 0x100000ull;
 
 
@@ -57,6 +62,7 @@ enum : unsigned
     kModuleCodeVersion = 1,
     kModuleCodeTriple = 2,
     kModuleCodeDataLayout = 3,
+    kModuleCodeGlobalVar = 7,
     kModuleCodeFunction = 8,
 };
 
@@ -96,6 +102,7 @@ enum : unsigned
     kFuncAlloca = 19,
     kFuncLoad = 20,
     kFuncCmp2 = 28,
+    kFuncGep = 43,
     kFuncCall = 34,
     kFuncStore = 44,
 };
@@ -453,13 +460,32 @@ private:
         for (const std::uint32_t extent : m_program.workgroupSize)
             AddConstant(Value::ConstantInt(extent, TypeId::I32));
 
-        // Value ids: the functions come first, then the constants, exactly the
-        // order the reader appends them to its value list.
+        if (m_program.usesGroupshared)
+        {
+            // One global of [dwords x i32] in address space 3, initialized with
+            // undef: the runtime sizes the storage, the module only names it.
+            m_hasGlobal = true;
+            m_globalArrayType = m_types.Array(m_types.Scalar(TypeId::I32), m_program.groupsharedDwords);
+            Constant initializer;
+            initializer.type = m_globalArrayType;
+            initializer.kind = ConstantKind::Undef;
+            m_constants.push_back(initializer);
+        }
+
+        // Value ids follow the order the reader appends them: the global, then the
+        // functions, then the constants.
         unsigned next = 0;
+        if (m_hasGlobal)
+            ++next;
         for (FunctionEntry& entry : m_functions)
             entry.valueId = next++;
         for (Constant& constant : m_constants)
             constant.valueId = next++;
+        for (const Constant& constant : m_constants)
+        {
+            if (m_hasGlobal && constant.type == m_globalArrayType)
+                m_globalInit = constant.valueId;
+        }
         m_instructionBase = next;
 
         BuildMetadata();
@@ -780,6 +806,15 @@ private:
         m_stream.StringRecord(kModuleCodeDataLayout,
                               "e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64");
         m_stream.StringRecord(kModuleCodeTriple, m_program.Triple());
+
+        if (m_hasGlobal)
+        {
+            // GLOBALVAR: [value type, address space << 2 | 2 | isconst,
+            // initializer + 1, linkage, alignment, section].
+            const std::uint64_t addressSpace = (static_cast<std::uint64_t>(kGroupsharedSpace) << 2) | 2;
+            m_stream.Record(kModuleCodeGlobalVar,
+                            {m_globalArrayType, addressSpace, m_globalInit + 1, kLinkageInternal, 0, 0});
+        }
 
         for (const FunctionEntry& entry : m_functions)
         {
@@ -1138,6 +1173,17 @@ private:
             }
             break;
         }
+        case InstructionId::Gep:
+        {
+            // getelementptr [N x i32], ptr addrspace(3) @g, i32 0, i32 %index
+            code = kFuncGep;
+            record.push_back(0); // not inbounds
+            record.push_back(m_globalArrayType);
+            PushValue(record, data.operands[0], instructionId);
+            PushValue(record, Value::ConstantInt(0, TypeId::I32), instructionId);
+            PushValue(record, data.operands[1], instructionId);
+            break;
+        }
         case InstructionId::Call:
         {
             code = kFuncCall;
@@ -1330,6 +1376,10 @@ private:
     std::vector<Metadata> m_metadata;
     std::vector<std::pair<std::string, std::vector<unsigned>>> m_namedMetadata;
     std::map<const InstructionData*, unsigned> m_instructionIds;
+    // The groupshared global, when the module has one.
+    bool m_hasGlobal = false;
+    unsigned m_globalArrayType = 0;
+    unsigned m_globalInit = 0;
     unsigned m_properties = 0;
     std::uint64_t m_flags = 0;
     unsigned m_instructionBase = 0;
