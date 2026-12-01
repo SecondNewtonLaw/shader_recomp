@@ -656,10 +656,36 @@ Each phase ends with something executable, not with a table entry.
    1 geometry. Mesh shaders are a third of the title and the IL has no execution
    model for them, so the next step the data names is the mesh stage, not another
    opcode.
-   The decode gaps are already listed by opcode: SOP1 10 (102), SOPK 21 (69),
-   SOP1 33 (17), SOP2 21 (16), VOP2 0 (12), SOP1 9 (11), VOP3 343 (6), VOP3P 32
-   (2). Below those sit the lift gaps: `SR-GFX-LIFT-041` (11) and `SR-GFX-LIFT-012`
-   (5) are register-form limits, and `SR-GFX-LIFT-091` (3) is the descriptor heap -
+   The mesh stage was the next thing to make reachable, and it needed two lines:
+   `--stage mesh` was rejected by the CLI, so the backend's mesh paths
+   (`OpSetMeshOutputsEXT`, `MeshEXT`, mesh output variables) could never run, and
+   the lift refused `Mesh` as a stage without an execution model. Both now name the
+   stage: `gfx1030/meshngg` translates and validates clean, and the 138
+   `SR-GFX-LIFT-032` refusals in the sample vanish - every one of them decodes into
+   a concrete gap instead.
+   The first of those gaps is a decoder defect, not a missing table entry: SOPK 21
+   is `SOPK_INST_LITERAL`, the eight-byte form of `s_setreg_imm32_b32`, and the
+   decoder sized it as four bytes, so the literal word was read as the next
+   instruction. The literal operand kind now makes an instruction eight bytes, and
+   the lift accepts the write when it targets the flat-scratch base
+   (`FLAT_SCR_LO`/`FLAT_SCR_HI`, hardware registers 20 and 21), which cannot reach
+   a value the model computes because the model has no scratch; any other hardware
+   register is refused with `SR-GFX-LIFT-096`. With that, the pack's mesh shader
+   decodes from offset 4 to offset 532.
+   The remaining gaps were mapped to their mnemonics with the pack's own reference
+   disassembly, by decoding until a diagnostic and reading the instruction the
+   disassembler lists at that offset: `sop1 10` is `s_wqm_b64` (19 of 45 sampled),
+   `sop1 9` is `s_wqm_b32`, `sop2 21` is `s_andn2_b64`, `vop3 836` is
+   `v_perm_b32`, and `vop2 0` is not an opcode at all - it is the second word of an
+   SDWA instruction (`v_cvt_f32_u32_sdwa dst_sel:DWORD src0_sel:WORD_1`), which is
+   eight bytes and which the decoder does not model. That last one is the largest
+   remaining group (121 of 396) and a decoder feature rather than a table entry.
+   Note that `s_wqm_b32`/`b64` and `v_perm_b32` already appear in the table at SOP1
+   28/29 and VOP3 580 - the numbers of a later generation - so the base table needs
+   them at 9/10 and 836 for this content.
+   Below the decode gaps sit the lift gaps: `SR-GFX-LIFT-041` (11) and
+   `SR-GFX-LIFT-012` (5) are register-form limits, and `SR-GFX-LIFT-091` (3) is
+   the descriptor heap -
    a title shader loads its V#/T# through `s_load` from memory rather than being
    handed one in user data, so the image descriptor is not statically known. That
    is the architectural gap behind most of the remaining graphics shaders, and it

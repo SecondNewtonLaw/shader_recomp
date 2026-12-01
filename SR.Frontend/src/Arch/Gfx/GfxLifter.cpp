@@ -7242,6 +7242,28 @@ private:
         return DsWriteDest(instruction, value);
     }
 
+    // s_setreg_imm32_b32 writes a hardware register. The two the console's mesh
+    // shaders set are FLAT_SCR_LO and FLAT_SCR_HI, the flat-scratch base: the
+    // model has no scratch memory, so the write cannot reach a value it computes,
+    // and a shader that actually reads scratch is refused at that instruction.
+    // Any other register is refused here rather than dropped, because the model
+    // has no hardware register file to write.
+    [[nodiscard]] Result<void> LiftSetregImm32(const DecodedInstruction& instruction)
+    {
+        const std::uint32_t field = instruction.operands[0].value;
+        const std::uint32_t id = field & 0x3Fu;
+        constexpr std::uint32_t kFlatScratchLow = 20;
+        constexpr std::uint32_t kFlatScratchHigh = 21;
+        if (id == kFlatScratchLow || id == kFlatScratchHigh)
+            return {};
+
+        return std::unexpected(LiftError(
+            "SR-GFX-LIFT-096",
+            "s_setreg_imm32_b32 writes hardware register " + std::to_string(id)
+                + ", and the model has no hardware register file",
+            instruction.pc));
+    }
+
     // s_memtime and s_memrealtime: the 64-bit counter pair. SPIR-V exposes one
     // clock, OpReadClockKHR at device scope, so both read it. The difference is
     // the epoch and the unit, and it is stated rather than hidden: the hardware's
@@ -8966,6 +8988,8 @@ private:
             m_builder.Terminate(m_builder.CurrentBlock(), std::move(terminator));
             return {};
         }
+        case Op::S_SetregImm32B32:
+            return LiftSetregImm32(instruction);
         case Op::S_Nop:
         case Op::S_Clause:
         case Op::S_InstPrefetch:
@@ -12466,6 +12490,8 @@ private:
             // The closest spelling SPIR-V has; the epoch and unit differ and the
             // docs say so. A shader that subtracts two reads is unaffected.
             return LiftMemTime(instruction);
+        case Op::S_SetregImm32B32:
+            return LiftSetregImm32(instruction);
         case Op::S_Nop:
         case Op::S_Clause:
         case Op::S_InstPrefetch:
@@ -12906,12 +12932,15 @@ Result<IL::Module> Lift(const DecodedShader& shader, Arch arch, std::string_view
     // vertex or pixel program needs IO variables, interpolation and exports,
     // which the emitter does not have yet, so it is refused rather than lifted
     // as if it were compute.
-    // Compute, vertex and fragment programs have an execution model. Merged
-    // geometry stages need the ES/GS pairing and NGG needs the wave allocator,
-    // so they are refused rather than lifted as something else.
+    // Compute, vertex, fragment, geometry and mesh programs have an execution
+    // model. Mesh is the console's NGG program: the lift models its exports as
+    // mesh outputs and the emitter declares MeshEXT, so a title's mesh stage is
+    // lifted rather than refused. A merged ES/GS pair and an amplification (task)
+    // stage still need work the lift does not do, so they are refused rather than
+    // lifted as something else.
     if (shader.stage != IL::Stage::Unknown && shader.stage != IL::Stage::Compute
         && shader.stage != IL::Stage::Vertex && shader.stage != IL::Stage::Fragment
-        && shader.stage != IL::Stage::Geometry)
+        && shader.stage != IL::Stage::Geometry && shader.stage != IL::Stage::Mesh)
     {
         return std::unexpected(LiftError("SR-GFX-LIFT-032",
                                          "stage '" + std::string(IL::ToString(shader.stage))

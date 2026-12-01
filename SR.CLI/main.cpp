@@ -334,6 +334,10 @@ int main(int argc, char** argv)
             shader->stage = SR::IL::Stage::Compute;
         else if (stageName == "geometry")
             shader->stage = SR::IL::Stage::Geometry;
+        else if (stageName == "mesh")
+            shader->stage = SR::IL::Stage::Mesh;
+        else if (stageName == "task")
+            shader->stage = SR::IL::Stage::Task;
         else
         {
             std::cerr << "unknown stage '" << stageName << "'\n";

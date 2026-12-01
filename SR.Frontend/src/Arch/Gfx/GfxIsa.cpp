@@ -184,6 +184,11 @@ constexpr std::array kGfx10 = {
     // Title content starts with this: it controls how far ahead the hardware
     // prefetches instructions, and has no dataflow.
     Make(Encoding::SopP, 32, Op::S_InstPrefetch, "s_inst_prefetch", {OperandKind::Simm16}),
+    // SOPK_INST_LITERAL, not SOPK 21 of the base table: the instruction is eight
+    // bytes and its second word is a 32-bit literal. The first operand is the
+    // hardware-register field the literal is written into.
+    Make(Encoding::SopK, 21, Op::S_SetregImm32B32, "s_setreg_imm32_b32",
+         {OperandKind::Simm16, OperandKind::Literal}),
     Make(Encoding::SopP, 36, Op::S_RoundMode, "s_round_mode", {OperandKind::Simm16}),
     Make(Encoding::SopP, 37, Op::S_DenormMode, "s_denorm_mode", {OperandKind::Simm16}),
     Make(Encoding::SopP, 40, Op::S_TtracedataImm, "s_ttracedata_imm", {OperandKind::Simm16}),
@@ -2987,7 +2992,11 @@ Diagnostic Error(std::string code, std::string message, std::uint32_t pc)
 
 bool NeedsLiteral(OperandKind kind, std::uint32_t value) noexcept
 {
-    return (kind == OperandKind::Ssrc || kind == OperandKind::Src) && value == 0xFF;
+    // A source field of 255 names the literal that follows it. The SOPK literal
+    // form has no source field: its table entry declares the literal outright,
+    // and the instruction is eight bytes because of it.
+    return kind == OperandKind::Literal ||
+           ((kind == OperandKind::Ssrc || kind == OperandKind::Src) && value == 0xFF);
 }
 
 } // namespace
@@ -4582,6 +4591,8 @@ std::string_view ToString(Op op) noexcept
         return "s_clause";
     case Op::S_InstPrefetch:
         return "s_inst_prefetch";
+    case Op::S_SetregImm32B32:
+        return "s_setreg_imm32_b32";
     case Op::S_DelayAlu:
         return "s_delay_alu";
     case Op::S_WaitAlu:

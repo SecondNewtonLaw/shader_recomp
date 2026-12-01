@@ -981,6 +981,9 @@ enum class Op : std::uint16_t
     // SOPP 32 on RDNA2 (SOPP 48 is s_endpgm, 2 is s_branch). A cache hint with a
     // single simm16; it changes nothing a shader computes.
     S_InstPrefetch,
+    // SOPK_INST_LITERAL: the K-encoded form that carries a 32-bit literal, so the
+    // instruction is eight bytes.
+    S_SetregImm32B32,
     S_DelayAlu,
     S_WaitAlu,
     S_Waitcnt,
