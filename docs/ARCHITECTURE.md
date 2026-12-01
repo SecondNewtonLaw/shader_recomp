@@ -317,6 +317,38 @@ Emitter mappings are table-driven from `OpcodeInfo`. An intrinsic either binds
 to a SPIR-V opcode template or has an emitter hook; both are common code keyed
 by intrinsic id, never by ISA.
 
+### DXIL emitter
+
+The DXIL backend lowers the same IL to LLVM IR text carrying the DXIL metadata a
+compute shader needs, so it can be assembled with `llvm-as` and wrapped in a DXBC
+container. It is built on a small IR wrapper in `SR.Backend/DXIL/IR.hpp`, because
+LLVM IR states the type of every use and the wrapper is where those types live:
+
+```cpp
+auto* function = program.AddFunction();
+function->instructions.push_back(DXIL::Instructions::Create(DXIL::InstructionId::Add, a, b));
+function->instructions.push_back(DXIL::Instructions::Compare(DXIL::InstructionId::ICmp, "ult", a, b));
+function->instructions.push_back(DXIL::Instructions::Call("dx.op.threadId.i32", DXIL::TypeId::I32, 1u, 0u));
+```
+
+An instruction is a handle to shared data, so pushing it into a block keeps any
+operand that already names it valid; the printer assigns ids in emission order and
+emits the `dx.op` declarations and `!dx.*` metadata.
+
+The lowering (`SR.Backend/DXIL/Lower.cpp`) consumes the **lift form**, not SSA:
+allocas, loads and stores become `alloca`/`load`/`store`, which LLVM IR accepts
+without an SSA pass. Two conversions come from the lift form's own choices: a mask
+lives in a u32 slot, so a mask load compares the word with zero and a mask store
+widens it, and a branch condition is compared with zero when it is not already i1.
+
+`--dxil <out.ll>` writes the text. What the backend refuses it refuses with a
+diagnostic naming the IL operation: resources, image access, atomics, calls and the
+unmodelled intrinsics are not lowered yet, and the stage is compute only. The
+checked-in test builds a program through the wrapper, lowers `gfx1030/loop`, and
+asserts the entry point, the `dx.op` declaration and the metadata; the emitted text
+for that fixture assembles with `llvm-as` (exit 0) and round-trips through
+`llvm-dis`.
+
 ## 8. Target graph
 
 Current backbone:

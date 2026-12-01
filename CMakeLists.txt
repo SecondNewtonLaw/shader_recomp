@@ -249,6 +249,8 @@ endif ()
 
 sr_add_library(SR.Backend
         SR.Backend/src/SpirvEmitter.cpp
+        SR.Backend/src/DXIL/IR.cpp
+        SR.Backend/src/DXIL/Lower.cpp
 )
 target_link_libraries(SR.Backend PUBLIC SR.Common)
 foreach (spirv_library SPIRV-Headers SPIRV-Tools-static SPIRV-Tools-opt)
@@ -299,6 +301,7 @@ if (BUILD_TESTING)
             SR.Tests/GfxTests.cpp
             SR.Tests/XboxTests.cpp
             SR.Tests/GraphicsTests.cpp
+            SR.Tests/DxilTests.cpp
     )
     target_link_libraries(SR.Tests PRIVATE
             SR.Common

@@ -1,0 +1,468 @@
+#include "SR/Backend/DXIL/Lower.hpp"
+
+#include <bit>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "SR/Backend/DXIL/IR.hpp"
+
+namespace SR::Backend::DXIL {
+namespace {
+
+Diagnostic MakeError(std::string code, std::string message, std::uint32_t offset)
+{
+    return Diagnostic::Error(std::move(code), std::move(message), offset);
+}
+
+TypeId MapType(const IL::Module& module, IL::TypeId type)
+{
+    if (type == IL::InvalidType)
+        return TypeId::Void;
+    const IL::Type& value = module.types.Get(type);
+    switch (value.kind)
+    {
+    case IL::TypeKind::Void:
+        return TypeId::Void;
+    case IL::TypeKind::Mask:
+        return TypeId::I1;
+    case IL::TypeKind::Int:
+        switch (value.width)
+        {
+        case 1:
+            return TypeId::I1;
+        case 8:
+            return TypeId::I8;
+        case 16:
+            return TypeId::I16;
+        case 32:
+            return TypeId::I32;
+        case 64:
+            return TypeId::I64;
+        default:
+            return TypeId::I32;
+        }
+    case IL::TypeKind::Float:
+        return value.floatFormat == IL::FloatFormat::F64 ? TypeId::F64 : TypeId::F32;
+    case IL::TypeKind::Pointer:
+        return TypeId::Ptr;
+    default:
+        return TypeId::I32;
+    }
+}
+
+// What a pointer type addresses.
+TypeId MapPointee(const IL::Module& module, IL::TypeId type)
+{
+    if (type == IL::InvalidType)
+        return TypeId::I32;
+    const IL::Type& value = module.types.Get(type);
+    if (value.kind != IL::TypeKind::Pointer)
+        return MapType(module, type);
+    return MapType(module, value.element);
+}
+
+std::optional<InstructionId> BinaryId(IL::BinaryOp op)
+{
+    switch (op)
+    {
+    case IL::BinaryOp::IAdd:
+        return InstructionId::Add;
+    case IL::BinaryOp::ISub:
+        return InstructionId::Sub;
+    case IL::BinaryOp::IMul:
+        return InstructionId::Mul;
+    case IL::BinaryOp::UDiv:
+        return InstructionId::UDiv;
+    case IL::BinaryOp::SDiv:
+        return InstructionId::SDiv;
+    case IL::BinaryOp::URem:
+        return InstructionId::URem;
+    case IL::BinaryOp::SRem:
+        return InstructionId::SRem;
+    case IL::BinaryOp::FAdd:
+        return InstructionId::FAdd;
+    case IL::BinaryOp::FSub:
+        return InstructionId::FSub;
+    case IL::BinaryOp::FMul:
+        return InstructionId::FMul;
+    case IL::BinaryOp::FDiv:
+        return InstructionId::FDiv;
+    case IL::BinaryOp::FRem:
+        return InstructionId::FRem;
+    case IL::BinaryOp::And:
+        return InstructionId::And;
+    case IL::BinaryOp::Or:
+        return InstructionId::Or;
+    case IL::BinaryOp::Xor:
+        return InstructionId::Xor;
+    case IL::BinaryOp::Shl:
+        return InstructionId::Shl;
+    case IL::BinaryOp::LShr:
+        return InstructionId::LShr;
+    case IL::BinaryOp::AShr:
+        return InstructionId::AShr;
+    default:
+        return std::nullopt;
+    }
+}
+
+struct Predicate
+{
+    bool floating = false;
+    std::string text;
+};
+
+std::optional<Predicate> ComparePredicate(IL::CompareOp op)
+{
+    using IL::CompareOp;
+    switch (op)
+    {
+    case CompareOp::IEq:
+        return Predicate{false, "eq"};
+    case CompareOp::INe:
+        return Predicate{false, "ne"};
+    case CompareOp::ILt:
+        return Predicate{false, "slt"};
+    case CompareOp::ILe:
+        return Predicate{false, "sle"};
+    case CompareOp::IGt:
+        return Predicate{false, "sgt"};
+    case CompareOp::IGe:
+        return Predicate{false, "sge"};
+    case CompareOp::ULt:
+        return Predicate{false, "ult"};
+    case CompareOp::ULe:
+        return Predicate{false, "ule"};
+    case CompareOp::UGt:
+        return Predicate{false, "ugt"};
+    case CompareOp::UGe:
+        return Predicate{false, "uge"};
+    case CompareOp::FOrdEq:
+        return Predicate{true, "oeq"};
+    case CompareOp::FOrdNe:
+        return Predicate{true, "one"};
+    case CompareOp::FOrdLt:
+        return Predicate{true, "olt"};
+    case CompareOp::FOrdLe:
+        return Predicate{true, "ole"};
+    case CompareOp::FOrdGt:
+        return Predicate{true, "ogt"};
+    case CompareOp::FOrdGe:
+        return Predicate{true, "oge"};
+    default:
+        return std::nullopt;
+    }
+}
+
+class Lowering
+{
+public:
+    explicit Lowering(const IL::Module& module) : m_module(module) {}
+
+    Result<std::string> Run()
+    {
+        if (m_module.stage != IL::Stage::Compute)
+            return std::unexpected(
+                MakeError("SR-DXIL-001", "the DXIL backend lowers compute shaders only", 0));
+        if (m_module.functions.empty())
+            return std::unexpected(MakeError("SR-DXIL-002", "module has no function", 0));
+
+        const IL::Function& source = m_module.functions.front();
+        m_function = m_program.AddFunction("main", TypeId::Void);
+
+        // One DXIL block per IL block; the entry block already exists.
+        for (std::size_t index = 1; index < source.blocks.size(); ++index)
+            (void)m_function->AddBlock(LabelOf(index));
+
+        for (std::size_t index = 0; index < source.blocks.size(); ++index)
+        {
+            m_block = index;
+            const IL::Block& body = source.blocks[index];
+            for (const IL::Instruction& instruction : body.body)
+            {
+                const auto emitted = Emit(source, instruction);
+                if (!emitted)
+                    return std::unexpected(emitted.error());
+            }
+            const auto terminator = EmitTerminator(source, body.terminator);
+            if (!terminator)
+                return std::unexpected(terminator.error());
+        }
+
+        return m_program.Print();
+    }
+
+private:
+    [[nodiscard]] static std::string LabelOf(std::size_t block)
+    {
+        return block == 0 ? "entry" : "block" + std::to_string(block);
+    }
+
+    [[nodiscard]] Result<Value> Operand(const IL::Function& function, IL::ValueId id)
+    {
+        if (const auto it = m_values.find(id); it != m_values.end())
+            return it->second;
+
+        const IL::Value& value = function.values.at(id);
+        if (value.kind != IL::ValueKind::Constant)
+            return std::unexpected(
+                MakeError("SR-DXIL-003", "operand is neither a lowered value nor a constant", 0));
+
+        const IL::Constant& constant = m_module.constants.at(value.index);
+        const TypeId type = MapType(m_module, constant.type);
+        const IL::Type& sourceType = m_module.types.Get(constant.type);
+        Value lowered = sourceType.kind == IL::TypeKind::Float
+                            ? Value::ConstantFloat(
+                                  static_cast<double>(std::bit_cast<float>(
+                                      static_cast<std::uint32_t>(constant.bits))),
+                                  type)
+                            : Value::ConstantInt(constant.bits, type);
+        (void)m_values.emplace(id, lowered);
+        return lowered;
+    }
+
+    [[nodiscard]] Result<void> Emit(const IL::Function& function, const IL::Instruction& instruction)
+    {
+        switch (instruction.op)
+        {
+        case IL::Op::Binary:
+        {
+            const auto id = BinaryId(static_cast<IL::BinaryOp>(instruction.subop));
+            if (!id)
+                return std::unexpected(MakeError("SR-DXIL-004", "binary operator is not modelled", 0));
+            const auto left = Operand(function, instruction.operands[0]);
+            if (!left)
+                return std::unexpected(left.error());
+            const auto right = Operand(function, instruction.operands[1]);
+            if (!right)
+                return std::unexpected(right.error());
+            Push(instruction, Instructions::Create(*id, *left, *right));
+            return {};
+        }
+        case IL::Op::Unary:
+        {
+            if (static_cast<IL::UnaryOp>(instruction.subop) != IL::UnaryOp::Not)
+                return std::unexpected(MakeError("SR-DXIL-005", "unary operator is not modelled", 0));
+            const auto value = Operand(function, instruction.operands[0]);
+            if (!value)
+                return std::unexpected(value.error());
+            const Value ones = value->type == TypeId::I1 ? Value::ConstantInt(1, TypeId::I1)
+                                                         : Value::ConstantInt(~0ull, value->type);
+            Push(instruction, Instructions::Create(InstructionId::Xor, *value, ones));
+            return {};
+        }
+        case IL::Op::Compare:
+        {
+            const auto predicate = ComparePredicate(static_cast<IL::CompareOp>(instruction.subop));
+            if (!predicate)
+                return std::unexpected(MakeError("SR-DXIL-006", "comparison is not modelled", 0));
+            const auto left = Operand(function, instruction.operands[0]);
+            if (!left)
+                return std::unexpected(left.error());
+            const auto right = Operand(function, instruction.operands[1]);
+            if (!right)
+                return std::unexpected(right.error());
+            Push(instruction,
+                 Instructions::Compare(predicate->floating ? InstructionId::FCmp : InstructionId::ICmp,
+                                       predicate->text, *left, *right));
+            return {};
+        }
+        case IL::Op::Phi:
+        {
+            // The result type is the type of the first incoming value, because the
+            // phi's own result is not registered yet.
+            if (instruction.incoming.empty())
+                return std::unexpected(MakeError("SR-DXIL-012", "phi has no incoming value", 0));
+
+            std::vector<Value> operands;
+            TypeId resultType = TypeId::I32;
+            for (std::size_t index = 0; index < instruction.incoming.size(); ++index)
+            {
+                const IL::PhiIncoming& incoming = instruction.incoming[index];
+                const auto value = Operand(function, incoming.value);
+                if (!value)
+                    return std::unexpected(value.error());
+                if (index == 0)
+                    resultType = value->type;
+                operands.push_back(*value);
+                operands.push_back(Value::Label(LabelOf(incoming.block)));
+            }
+
+            auto data = std::make_shared<InstructionData>();
+            data->id = InstructionId::Phi;
+            data->operands = std::move(operands);
+            data->resultType = resultType;
+            Push(instruction, Instruction(std::move(data)));
+            return {};
+        }
+        case IL::Op::Intrinsic:
+        {
+            if (instruction.subop != static_cast<std::uint16_t>(IL::IntrinsicId::SpecialReg) ||
+                instruction.payload == IL::NoPayload)
+                return std::unexpected(MakeError("SR-DXIL-007", "intrinsic is not modelled", 0));
+            const auto* payload =
+                std::get_if<IL::SpecialRegPayload>(&m_module.payloads.Get(instruction.payload));
+            if (payload == nullptr)
+                return std::unexpected(MakeError("SR-DXIL-008", "special register payload is missing", 0));
+
+            std::uint32_t component = 0;
+            switch (payload->id)
+            {
+            case IL::SpecialRegId::ThreadIdX:
+                component = 0;
+                break;
+            case IL::SpecialRegId::ThreadIdY:
+                component = 1;
+                break;
+            case IL::SpecialRegId::ThreadIdZ:
+                component = 2;
+                break;
+            default:
+                return std::unexpected(MakeError("SR-DXIL-009", "special register is not modelled", 0));
+            }
+
+            Push(instruction,
+                 Instructions::Call("dx.op.threadId.i32",
+                                    TypeId::I32,
+                                    Value::ConstantInt(1, TypeId::I32),
+                                    Value::ConstantInt(component, TypeId::I32)));
+            return {};
+        }
+        case IL::Op::Nop:
+            return {};
+        case IL::Op::Alloca:
+        {
+            // The lift form names a register slot; DXIL keeps it as an alloca, so
+            // the following loads and stores address it directly and no SSA pass is
+            // needed.
+            const TypeId pointee = MapPointee(m_module, function.values.at(instruction.results[0]).type);
+            auto data = std::make_shared<InstructionData>();
+            data->id = InstructionId::Alloca;
+            data->resultType = TypeId::Ptr;
+            data->operands = {Value::Undef(pointee)};
+            const Instruction alloca(std::move(data));
+            m_function->blocks[m_block].instructions.push_back(alloca);
+
+            Value result = alloca;
+            result.pointee = pointee;
+            (void)m_values.emplace(instruction.results[0], result);
+            return {};
+        }
+        case IL::Op::Load:
+        {
+            const auto pointer = Operand(function, instruction.operands[0]);
+            if (!pointer)
+                return std::unexpected(pointer.error());
+            const TypeId result = MapType(m_module, function.values.at(instruction.results[0]).type);
+
+            // The lift form keeps a mask in a u32 slot, so a mask load reads the
+            // word and compares it with zero.
+            if (result == TypeId::I1 && pointer->pointee == TypeId::I32)
+            {
+                const auto word = Instructions::Load(TypeId::I32, *pointer);
+                PushRaw(instruction, word);
+                const Value zero = Value::ConstantInt(0, TypeId::I32);
+                const auto mask = Instructions::Compare(InstructionId::ICmp, "ne", word, zero);
+                Push(instruction, mask);
+                return {};
+            }
+
+            Push(instruction, Instructions::Load(result, *pointer));
+            return {};
+        }
+        case IL::Op::Store:
+        {
+            // The IL store names the pointer first, then the value.
+            const auto pointer = Operand(function, instruction.operands[0]);
+            if (!pointer)
+                return std::unexpected(pointer.error());
+            const auto value = Operand(function, instruction.operands[1]);
+            if (!value)
+                return std::unexpected(value.error());
+
+            // A mask stored into a u32 slot is widened first.
+            Value stored = *value;
+            if (stored.type == TypeId::I1 && pointer->pointee == TypeId::I32)
+            {
+                // The widening is an instruction of its own, so it has to be in the
+                // block before the store names it.
+                const auto widened = Instructions::Convert(InstructionId::ZExt, TypeId::I32, stored);
+                m_function->blocks[m_block].instructions.push_back(widened);
+                stored = widened;
+            }
+            Push(instruction, Instructions::Store(stored, *pointer));
+            return {};
+        }
+        default:
+            return std::unexpected(MakeError(
+                "SR-DXIL-010", "IL operation is not modelled: " + std::string(IL::ToString(instruction.op)), 0));
+        }
+    }
+
+    [[nodiscard]] Result<void> EmitTerminator(const IL::Function& function, const IL::Terminator& terminator)
+    {
+        switch (terminator.kind)
+        {
+        case IL::TerminatorKind::Br:
+            m_function->blocks[m_block].instructions.push_back(
+                Instructions::Create(InstructionId::Br, Value::Label(LabelOf(terminator.target))));
+            return {};
+        case IL::TerminatorKind::CondBr:
+        {
+            const auto condition = Operand(function, terminator.condition);
+            if (!condition)
+                return std::unexpected(condition.error());
+
+            Value predicate = *condition;
+            if (predicate.type != TypeId::I1)
+            {
+                const auto compared = Instructions::Compare(
+                    InstructionId::ICmp, "ne", predicate, Value::ConstantInt(0, predicate.type));
+                m_function->blocks[m_block].instructions.push_back(compared);
+                predicate = compared;
+            }
+            m_function->blocks[m_block].instructions.push_back(Instructions::Create(
+                InstructionId::CondBr,
+                predicate,
+                Value::Label(LabelOf(terminator.trueTarget)),
+                Value::Label(LabelOf(terminator.falseTarget))));
+            return {};
+        }
+        case IL::TerminatorKind::Ret:
+            m_function->blocks[m_block].instructions.push_back(Instructions::Create(InstructionId::Ret));
+            return {};
+        default:
+            return std::unexpected(MakeError("SR-DXIL-011", "terminator is not modelled", 0));
+        }
+    }
+
+    void PushRaw(const IL::Instruction& instruction, const Instruction& emitted)
+    {
+        (void)instruction;
+        m_function->blocks[m_block].instructions.push_back(emitted);
+    }
+
+    void Push(const IL::Instruction& instruction, const Instruction& emitted)
+    {
+        m_function->blocks[m_block].instructions.push_back(emitted);
+        if (!instruction.results.empty())
+            (void)m_values.emplace(instruction.results[0], emitted);
+    }
+
+    const IL::Module& m_module;
+    Program m_program;
+    Function* m_function = nullptr;
+    std::size_t m_block = 0;
+    std::map<IL::ValueId, Value> m_values;
+};
+
+} // namespace
+
+Result<std::string> LowerToText(const IL::Module& module)
+{
+    return Lowering(module).Run();
+}
+
+} // namespace SR::Backend::DXIL

@@ -9,6 +9,7 @@
 #include "SR/Backend/Reemitter.hpp"
 #include "SR/Common/Assertions.hpp"
 #include "SR/Common/IL/Dump.hpp"
+#include "SR/Backend/DXIL/Lower.hpp"
 #include "SR/Common/IL/Interpreter.hpp"
 #include "SR/Common/IL/Module.hpp"
 #include "SR/Common/IL/Passes.hpp"
@@ -25,12 +26,14 @@ void PrintUsage()
               << "Usage: shader-recomp [--version] [--help] <input>\n"
               << "       shader-recomp --inspect <input>\n"
               << "       shader-recomp [--arch <name>] [--stage <name>] [--dump-il] --spirv <output.spv> <input>\n"
+              << "       shader-recomp [--arch <name>] [--stage <name>] --dxil <output.ll> <input>\n"
               << '\n'
               << "Registered readers: spirv, xbox, dxil, dxbc, cubin, hsaco\n"
               << "Architectures: gfx10, gfx1013, gfx1030, gfx1100, gfx1150, gfx1200\n"
               << "An Xbox Series X|S container defaults to gfx1030.\n"
               << "Stages: compute (default for code objects), vertex, fragment, geometry.\n"
               << "Options: --test-abi, --wave64, --user-data <d0,d1,...>, --user-data-push <count>, --interpret,\n"
+              << "         --dxil <output.ll> (LLVM IR text with DXIL metadata),\n"
               << "         --gs-input <points|lines|lines-adj|triangles|triangles-adj>,\n"
               << "         --gs-output <points|line-strip|triangle-strip>, --gs-vertices <n>,\n"
               << "         --gs-output-registers <n>, --image-format <r32ui>,\n"
@@ -80,6 +83,7 @@ int main(int argc, char** argv)
     std::string archName = "gfx1200";
     bool archSpecified = false;
     std::string stageName;
+    std::string dxilOutput;
     bool inspect = false;
     bool recompile = false;
     bool dumpIl = false;
@@ -279,6 +283,15 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (argument == "--dxil" && i + 1 < argc)
+        {
+            dxilOutput = argv[++i];
+            // The lift runs before the text can be lowered, so this takes the same
+            // path as --spirv.
+            recompile = true;
+            continue;
+        }
+
         if (argument == "--spirv" && i + 1 < argc)
         {
             output = argv[++i];
@@ -387,6 +400,20 @@ int main(int argc, char** argv)
     {
         std::cerr << SR::ToString(module.error()) << '\n';
         return 1;
+    }
+
+    if (!dxilOutput.empty())
+    {
+        const auto text = SR::Backend::DXIL::LowerToText(*module);
+        if (!text)
+        {
+            std::cerr << SR::ToString(text.error()) << '\n';
+            return 1;
+        }
+        std::ofstream out(dxilOutput, std::ios::binary);
+        out << *text;
+        std::cout << "wrote " << dxilOutput << ": " << text->size() << " bytes of DXIL text\n";
+        return 0;
     }
 
     std::vector<SR::Diagnostic> issues;
