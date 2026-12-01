@@ -1,4 +1,0 @@
-  File "<string>", line 3
-    old='        \
-        ^
-SyntaxError: unterminated string literal (detected at line 3)
