@@ -8,6 +8,7 @@
 
 #include "Container.hpp"
 #include "Transcode.hpp"
+#include "SR/Backend/DXIL/Parse.hpp"
 #include "SR/Backend/DXIL/Lower.hpp"
 
 namespace SR::Backend::DXIL {
@@ -130,6 +131,28 @@ Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8
     // named metadata DXIL does not define are touched.
     const auto bitcode = std::span<const std::uint8_t>(program->body)
                              .subspan(8 + header.bitcodeOffset, header.bitcodeSize);
+
+    // A console shader that writes through a raw address cannot be retargeted by
+    // rewriting it: the address is a GPU virtual address read out of the resource,
+    // and no dx.op store takes one. Refusing here names the call and its address
+    // source, which is what a VA-to-handle binding map would have to answer.
+    const auto parsed = ParseModule(bitcode);
+    if (!parsed)
+        return std::unexpected(parsed.error());
+
+    for (const DxilFunction& function : parsed->functions)
+    {
+        const auto isConsoleStore = function.name.rfind("xbox.global_store", 0) == 0;
+        if (!isConsoleStore)
+            continue;
+
+        return std::unexpected(Diagnostic::Error(
+            "SR-DXIL-032",
+            "console global store needs a VA binding map: the module calls '" + function.name +
+                "', whose i64 operand is a raw GPU virtual address read through the resource handle, and no "
+                "dx.op store can address one",
+            0));
+    }
     const auto retargeted = TranscodeModule(bitcode, TranscodeOptions{});
     if (!retargeted)
         return std::unexpected(retargeted.error());

@@ -11,6 +11,7 @@
 #include "SR/Common/Assertions.hpp"
 #include "SR/Common/IL/Dump.hpp"
 #include "SR/Backend/DXIL/Lower.hpp"
+#include "SR/Backend/DXIL/Parse.hpp"
 #include "SR/Common/IL/Interpreter.hpp"
 #include "SR/Common/IL/Module.hpp"
 #include "SR/Common/IL/Passes.hpp"
@@ -40,6 +41,7 @@ void PrintUsage()
               << "         --shader-model <60..68> (the shader model --dxbc declares),\n"
               << "         --sign (run --dxbc through dxil.dll, which D3D12 requires),\n"
               << "         --retarget <output.dxil> (rewrite an existing container for PC and sign it),\n"
+              << "         --dump-dxil <output.txt> (the module a container carries, as records),\n"
               << "         --gs-input <points|lines|lines-adj|triangles|triangles-adj>,\n"
               << "         --gs-output <points|line-strip|triangle-strip>, --gs-vertices <n>,\n"
               << "         --gs-output-registers <n>, --image-format <r32ui>,\n"
@@ -92,6 +94,7 @@ int main(int argc, char** argv)
     std::string dxilOutput;
     std::string dxbcOutput;
     std::string retargetOutput;
+    std::string dumpDxilOutput;
     std::uint32_t dxilShaderModel = 60;
     bool signContainer = false;
     bool inspect = false;
@@ -302,6 +305,12 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (argument == "--dump-dxil" && i + 1 < argc)
+        {
+            dumpDxilOutput = argv[++i];
+            continue;
+        }
+
         if (argument == "--retarget" && i + 1 < argc)
         {
             retargetOutput = argv[++i];
@@ -390,6 +399,22 @@ int main(int argc, char** argv)
     {
         std::cerr << SR::ToString(shader.error()) << '\n';
         return 1;
+    }
+
+    if (!dumpDxilOutput.empty())
+    {
+        // The module the container carries, read as records rather than rebuilt.
+        const auto parsed = SR::Backend::DXIL::ParseModule(shader->rawBytecode);
+        if (!parsed)
+        {
+            std::cerr << SR::ToString(parsed.error()) << '\n';
+            return 1;
+        }
+
+        std::ofstream out(dumpDxilOutput);
+        out << SR::Backend::DXIL::DumpModule(*parsed);
+        std::cout << "wrote " << dumpDxilOutput << ": " << parsed->functions.size() << " functions\n";
+        return 0;
     }
 
     if (!stageName.empty())

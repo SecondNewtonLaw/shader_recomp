@@ -447,6 +447,29 @@ DXIL. When it is not, the refusal names the instructions and the functions, and
 `dxil-ms-xb2` module is therefore read and retargeted as far as a container can be,
 and the remaining work is IR rebuilding, not container plumbing.
 
+The two constructs are not equally tractable. The parser (`Parse.hpp`) reads the
+module into functions and instructions, and by name it finds the console calls:
+`xbox.global_store_dwordx4_with_cache` and `xbox.global_store_dword_with_cache`, both
+of which take an `i64` **raw GPU virtual address** read out of the resource through
+`dx.op.rawBufferLoad`. `dx.op.rawBufferStore` takes a handle, and no handle can be
+synthesised from a virtual address, so rewriting the store would emit wrong code.
+`RetargetContainer` therefore refuses it before it signs, with its own code:
+
+```
+SR-DXIL-032 console global store needs a VA binding map: the module calls
+'xbox.global_store_dwordx4_with_cache', whose i64 operand is a raw GPU virtual
+address read through the resource handle, and no dx.op store can address one
+```
+
+That fires without `dxil.dll`, so a caller can branch on it before deciding whether
+to supply a VA-to-handle table (a bindless heap with `createHandleFromHeap`) or to
+target physical storage buffers. The aggregates are the other construct - 13
+`insertvalue` sites forming four chains - and every one of those chains terminates
+in one of those two refused calls, so with the store refused there is no aggregate
+left to scalarise; a pass that did it today would have no reachable input. A module
+whose aggregates feed something allowed will still be refused by `SR-DXIL-031`
+naming `insertvalue`, and that is the fixture a scalariser would be written against.
+
 The transcoder is also checked against a module it did not write: dxc's own
 container, whose records are all abbreviated, retargets and reaches the validator's
 metadata load, which then refuses it for its declared validator version (`1.10`

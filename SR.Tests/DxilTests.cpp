@@ -12,6 +12,7 @@
 
 #include "SR/Backend/DXIL/IR.hpp"
 #include "SR/Backend/DXIL/Lower.hpp"
+#include "SR/Backend/DXIL/Parse.hpp"
 #include "SR/Frontend/Container/DxbcContainer.hpp"
 #include "SR/Frontend/MasterReader.hpp"
 #include "SR/Frontend/Readers/DxilReader.hpp"
@@ -71,6 +72,18 @@ std::string PartBody(const std::vector<std::uint8_t>& bytes, std::size_t offset)
 }
 
 // The loop fixture, lifted to the IL, or nothing when the corpus is absent.
+// The function a module defines, by the name its entry point states.
+const SR::Backend::DXIL::DxilFunction* FindDefined(const SR::Backend::DXIL::ParsedModule& module,
+                                                   const std::string& name)
+{
+    for (const auto& function : module.functions)
+    {
+        if (function.name == name && !function.declaration)
+            return &function;
+    }
+    return nullptr;
+}
+
 std::optional<SR::IL::Module> LiftLoop()
 {
     const auto bytes = ReadFile(Fixture("loop.hsaco"));
@@ -443,15 +456,15 @@ TEST_CASE("a PC container survives a retarget", "[dxil]")
     REQUIRE(ReadU32(*again, part + 8) == 0x00050060u);
 }
 
-TEST_CASE("retargeting a console container rewrites the triple and names what DXIL refuses", "[dxil]")
+TEST_CASE("a console global store is refused with its own code", "[dxil]")
 {
 #if !defined(SR_CORPUS_ROOT)
     SUCCEED("SR_CORPUS_ROOT is not defined");
 #else
-    // The retail console compute shader: a DXIL container whose module is Xbox
-    // DXIL. Retargeting rewrites the triple and drops the Xbox named metadata, and
-    // then the validator states what is left - which is what says whether a
-    // container rewrite can carry this shader or whether its IR has to be rebuilt.
+    // The retail console compute shader stores through a raw GPU virtual address it
+    // reads out of the resource, so no dx.op store can address the write. The
+    // refusal is the retarget's own, not the validator's, and it fires before
+    // signing: no dxil.dll is needed to branch on it.
     const auto bytes = ReadFile(std::filesystem::path(SR_CORPUS_ROOT) / "compiled" / "dxil" / "xbox" /
                                 "compute_partitioned_header.dxil");
     if (bytes.empty())
@@ -462,34 +475,102 @@ TEST_CASE("retargeting a console container rewrites the triple and names what DX
 
     const SR::Backend::DXIL::ContainerOptions options;
     const auto retargeted = SR::Backend::DXIL::RetargetContainer(bytes, options);
+    REQUIRE_FALSE(retargeted.has_value());
 
-    if (!retargeted)
+    INFO(SR::ToString(retargeted.error()));
+    REQUIRE(retargeted.error().code == "SR-DXIL-032");
+    // The call is named, and so is what the address is.
+    REQUIRE(retargeted.error().message.find("xbox.global_store_dwordx4_with_cache") != std::string::npos);
+    REQUIRE(retargeted.error().message.find("raw GPU virtual address") != std::string::npos);
+#endif
+}
+
+TEST_CASE("the parser reads back the module the writer emitted", "[dxil]")
+{
+    const auto module = LiftLoop();
+    if (!module)
     {
-        INFO(SR::ToString(retargeted.error()));
-
-        if (retargeted.error().code == "SR-DXIL-030")
-        {
-            SUCCEED("dxil.dll is not available to retarget with");
-            return;
-        }
-
-        // The validator refused the module. What it must not refuse any more is the
-        // container or the triple: the transcode is what removes those.
-        REQUIRE(retargeted.error().code == "SR-DXIL-031");
-        const std::string& message = retargeted.error().message;
-        REQUIRE(message.find("Unknown target triple") == std::string::npos);
-        REQUIRE(message.find("xbox.compiler.options") == std::string::npos);
-
-        // And what it does refuse is the console IR: aggregate instructions and
-        // external functions DXIL does not define.
-        REQUIRE(message.find("xbox.global_store") != std::string::npos);
-        REQUIRE(message.find("insertvalue") != std::string::npos);
+        SUCCEED("the loop fixture is not present or does not lift");
         return;
     }
 
-    // If a validator ever accepts it, the container still has to be well formed.
-    const auto container = SR::Frontend::DxbcContainer::Parse(*retargeted);
-    REQUIRE(container.has_value());
-    REQUIRE(container->Find("DXIL") != nullptr);
+    const SR::Backend::DXIL::ContainerOptions options;
+    const auto blob = SR::Backend::DXIL::LowerToContainer(*module, options);
+    REQUIRE(blob.has_value());
+
+    // The bitcode the container carries, read through the frontend reader.
+    const auto shader = SR::Frontend::DxilReader{}.Read(*blob);
+    REQUIRE(shader.has_value());
+
+    const auto parsed = SR::Backend::DXIL::ParseModule(shader->rawBytecode);
+    std::string error;
+    if (!parsed)
+        error = SR::ToString(parsed.error());
+    INFO(error);
+    REQUIRE(parsed.has_value());
+
+    // Exactly what the writer put there: the triple it declares, the metadata it
+    // states, one declaration and one body.
+    REQUIRE(parsed->triple == "dxil-ms-dx");
+    REQUIRE(parsed->shaderModel == "cs 6.0");
+    REQUIRE(parsed->entryPoint == "main");
+    REQUIRE(parsed->functions.size() == 2);
+
+    const auto* main = FindDefined(*parsed, "main");
+    REQUIRE(main != nullptr);
+    REQUIRE(main->blocks == 4);
+
+    // The body the lowering emitted: seven register slots, then the thread ids.
+    REQUIRE(main->instructions.size() == 34);
+    REQUIRE(SR::Backend::DXIL::InstructionName(main->instructions[0].code) == "alloca");
+    REQUIRE(SR::Backend::DXIL::InstructionName(main->instructions.back().code) == "ret");
+
+    const std::string text = SR::Backend::DXIL::DumpModule(*parsed);
+    REQUIRE(text.find("define main  4 blocks, 34 instructions") != std::string::npos);
+    REQUIRE(text.find("declare dx.op.threadId.i32") != std::string::npos);
+}
+
+TEST_CASE("the parser names the constructs that keep the console module out of DXIL", "[dxil]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(std::filesystem::path(SR_CORPUS_ROOT) / "compiled" / "dxil" / "xbox" /
+                                "compute_partitioned_header.dxil");
+    if (bytes.empty())
+    {
+        SUCCEED("the console fixture is not present");
+        return;
+    }
+
+    const auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+
+    const auto parsed = SR::Backend::DXIL::ParseModule(shader->rawBytecode);
+    REQUIRE(parsed.has_value());
+
+    // The console module states itself: xs, 6.5, entry main, seven functions of
+    // which one has a body.
+    REQUIRE(parsed->triple == "dxil-ms-xb2");
+    REQUIRE(parsed->shaderModel == "cs 6.5");
+    REQUIRE(parsed->entryPoint == "main");
+    REQUIRE(parsed->functions.size() == 7);
+
+    const auto* main = FindDefined(*parsed, "main");
+    REQUIRE(main != nullptr);
+    REQUIRE(main->blocks == 6);
+
+    // The two constructs the validator refuses are in the code, not in the
+    // container: aggregate values built with insertvalue, and console-only calls.
+    std::size_t insertValues = 0;
+    std::size_t calls = 0;
+    for (const auto& instruction : main->instructions)
+    {
+        const auto name = SR::Backend::DXIL::InstructionName(instruction.code);
+        insertValues += name == "insertvalue" ? 1 : 0;
+        calls += name == "call" ? 1 : 0;
+    }
+    REQUIRE(insertValues == 13);
+    REQUIRE(calls == 17);
 #endif
 }
