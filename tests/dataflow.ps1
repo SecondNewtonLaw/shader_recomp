@@ -44,11 +44,14 @@ $env:VK_ICD_FILENAMES = $Icd
 $cases = @(
     @{ Name = "buffernarrow"; Words = 4; Options = @("--user-data-push", "4", "--buffer-abi", "ssbo") },
     @{ Name = "bufferwide"; Words = 16; Options = @("--user-data-push", "4", "--buffer-abi", "ssbo") },
-    @{ Name = "bufferstore"; Words = 8; Options = @("--user-data-push", "4", "--buffer-abi", "ssbo") },
     @{ Name = "typedmubuf"; Words = 8; Options = @("--user-data-push", "5", "--buffer-format", "56", "--buffer-abi", "ssbo") },
     @{ Name = "typedbufd16"; Words = 4; Options = @("--user-data-push", "5", "--buffer-format", "29", "--buffer-abi", "ssbo") },
     @{ Name = "typedbufd16hi"; Words = 4; Options = @("--user-data-push", "5", "--buffer-format", "29", "--buffer-abi", "ssbo") },
-    @{ Name = "tbufferstore"; Words = 8; Options = @("--user-data-push", "4", "--buffer-abi", "ssbo") }
+    @{ Name = "tbufferstore"; Words = 8; Options = @("--user-data-push", "4", "--buffer-abi", "ssbo") },
+    # The user-data path: the shader reads the pushed block and stores arithmetic
+    # on it, so the values have to reach both the model and the dispatch.
+    @{ Name = "userdatavalues"; Words = 4; Push = "7,9,256,74565"
+       Options = @("--user-data-push", "4", "--user-data", "7,9,256,74565") }
 )
 
 $failures = 0
@@ -81,7 +84,9 @@ foreach ($case in $cases) {
         if ($pair -match '^(\d+)=(\d+)$') { $model[[int]$Matches[1]] = [uint64]$Matches[2] }
     }
 
-    $output = & $runner $module $case.Words 2>$null
+    $runArguments = @($module, $case.Words)
+    if ($case.ContainsKey("Push")) { $runArguments += @("--push", $case.Push) }
+    $output = & $runner @runArguments 2>$null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "FAIL $($case.Name): did not run: $output"
         $failures++

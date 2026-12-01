@@ -1897,6 +1897,58 @@ TEST_CASE("a comparison gradient sample with an offset reads its gradient pair",
 #endif
 }
 
+TEST_CASE("user data reaches the shader as values", "[gfx][userdata]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    const auto bytes = ReadFile(Fixture("userdatavalues.hsaco"));
+    if (bytes.empty())
+    {
+        SUCCEED("the user-data values fixture is not present");
+        return;
+    }
+
+    auto shader = SR::Frontend::MasterReader{}.Read(bytes);
+    REQUIRE(shader.has_value());
+    shader->stage = SR::IL::Stage::Compute;
+
+    SR::Frontend::Gfx::LiftOptions options;
+    options.testAbi = true;
+    options.userData = {7u, 9u, 256u, 74565u};
+    options.userDataFromPush = true;
+    auto module = SR::Frontend::Gfx::Lift(*shader, SR::Frontend::Gfx::Arch::Gfx103, "main", options);
+    std::string liftError;
+    if (!module)
+        liftError = SR::ToString(module.error());
+    INFO(liftError);
+    REQUIRE(module.has_value());
+    REQUIRE(SR::IL::VerifyModule(*module).has_value());
+
+    // s0..s3 arrive from the pushed block: 7 + 9, 7 * 256, 256 - 7, and the
+    // fourth word passed through. A block of zeros would give 0, 0, 0, 0.
+    SR::IL::ExecutionOptions executionOptions;
+    executionOptions.userData = {7u, 9u, 256u, 74565u};
+    const auto execution = SR::IL::Interpret(*module, executionOptions);
+    std::string executionError;
+    if (!execution)
+        executionError = SR::ToString(execution.error());
+    INFO(executionError);
+    REQUIRE(execution.has_value());
+    REQUIRE(execution->buffer.at(0) == 16u);
+    REQUIRE(execution->buffer.at(1) == 1792u);
+    REQUIRE(execution->buffer.at(2) == 249u);
+    REQUIRE(execution->buffer.at(3) == 74565u);
+
+    const auto emission = SR::Backend::Reemit(*module);
+    std::string emissionError;
+    if (!emission)
+        emissionError = SR::ToString(emission.error());
+    INFO(emissionError);
+    REQUIRE(emission.has_value());
+#endif
+}
+
 TEST_CASE("a nested loop and a mid-loop exit reach the buffer", "[gfx][flow]")
 {
 #if !defined(SR_CORPUS_ROOT)

@@ -250,21 +250,31 @@ int main(int argc, char** argv)
 
         if (argument == "--user-data" && i + 1 < argc)
         {
+            // The values state the block from its first word. Appending would put
+            // them after the zeros `--user-data-push` reserved, so the two could
+            // not be combined - and a gate needs both: the block is pushed, and
+            // the values are known here for the interpreter and for folding.
+            std::vector<std::uint32_t> stated;
             std::string_view text = argv[++i];
             while (!text.empty())
             {
                 const std::size_t comma = text.find(',');
                 const std::string_view field = text.substr(0, comma);
-                userData.push_back(static_cast<std::uint32_t>(std::stoul(std::string(field), nullptr, 0)));
+                stated.push_back(static_cast<std::uint32_t>(std::stoul(std::string(field), nullptr, 0)));
                 text = comma == std::string_view::npos ? std::string_view() : text.substr(comma + 1);
             }
+            userData = std::move(stated);
             continue;
         }
 
         if (argument == "--user-data-push" && i + 1 < argc)
         {
             const auto count = static_cast<std::size_t>(std::stoul(argv[++i]));
-            userData.assign(count, 0u);
+            // The block is pushed at run time and holds `count` dwords. Values
+            // already stated stay: the two options describe different things and
+            // an order-dependent result would be a trap.
+            if (userData.size() < count)
+                userData.resize(count, 0u);
             userDataFromPush = true;
             continue;
         }
@@ -401,7 +411,11 @@ int main(int argc, char** argv)
 
     if (interpret)
     {
-        const auto execution = SR::IL::Interpret(*module);
+        // The model must see the same inputs the dispatch would: the user data
+        // it was told about, not an empty block.
+        SR::IL::ExecutionOptions executionOptions;
+        executionOptions.userData = userData;
+        const auto execution = SR::IL::Interpret(*module, executionOptions);
         if (!execution)
         {
             std::cerr << SR::ToString(execution.error()) << '\n';

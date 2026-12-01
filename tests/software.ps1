@@ -83,6 +83,7 @@ $options = @{
     "imagesamplecb" = @("--user-data-push", "12")
     "imagesampleg16" = @("--user-data-push", "12")
     "imageatomicfmin" = @("--user-data-push", "12", "--image-format", "r32f")
+    "userdatavalues" = @("--user-data-push", "4", "--user-data", "7,9,256,74565")
     "imageloadby" = @("--user-data-push", "4")
     "imagestoreby" = @("--user-data-push", "4")
     "gwsops" = @()
