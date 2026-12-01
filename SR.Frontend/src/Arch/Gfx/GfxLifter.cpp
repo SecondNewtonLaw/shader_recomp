@@ -898,6 +898,7 @@ private:
         case Op::S_AndB64:
         case Op::S_OrB64:
         case Op::S_XorB64:
+        case Op::S_Andn2B64:
         case Op::S_AndNot1B64:
         case Op::S_OrNot1B64:
         case Op::S_NandB64:
@@ -913,12 +914,14 @@ private:
             const bool inverted = instruction.op == Op::S_AndNot1B64 ||
                                   instruction.op == Op::S_OrNot1B64 || instruction.op == Op::S_NandB64 ||
                                   instruction.op == Op::S_NorB64 || instruction.op == Op::S_XnorB64;
-            const bool invertSecond = instruction.op == Op::S_AndNot1B64 ||
+            const bool invertSecond = instruction.op == Op::S_Andn2B64 ||
+                                      instruction.op == Op::S_AndNot1B64 ||
                                       instruction.op == Op::S_OrNot1B64;
             IL::BinaryOp subop = IL::BinaryOp::And;
             switch (instruction.op)
             {
             case Op::S_AndB64:
+            case Op::S_Andn2B64:
             case Op::S_AndNot1B64:
             case Op::S_NandB64:
                 subop = IL::BinaryOp::And;
@@ -7284,6 +7287,119 @@ private:
         return DsWriteDest(instruction, value);
     }
 
+    // v_perm_b32: each byte of the destination picks a byte of {src0, src1} - src1
+    // holds bytes 0..3, src0 bytes 4..7 - through one selector byte, with the
+    // pad/sign selectors the ISA defines: 8..11 replicate the sign of bytes 1, 3, 5
+    // and 7, 12 is zero and 13.. give ones. The selector must be a literal: a
+    // dynamic selector needs a data-dependent extraction per byte, which is not
+    // modelled, so it is refused rather than approximated.
+    [[nodiscard]] Result<void> LiftPermB32(const DecodedInstruction& instruction)
+    {
+        if (instruction.operands[3].kind != OperandKind::Literal || instruction.operands[3].isInline)
+        {
+            return std::unexpected(LiftError(
+                "SR-GFX-LIFT-098", "v_perm_b32 with a selector that is not a literal is not modelled", instruction.pc));
+        }
+
+        const std::uint32_t selector = instruction.operands[3].value;
+        const auto src0 = ReadBits(instruction.operands[1], instruction.pc);
+        if (!src0)
+            return std::unexpected(src0.error());
+        const auto src1 = ReadBits(instruction.operands[2], instruction.pc);
+        if (!src1)
+            return std::unexpected(src1.error());
+
+        const auto extractByte = [&](IL::ValueId base, std::uint32_t shift) {
+            IL::ValueId bits = base;
+            if (shift != 0)
+            {
+                bits = m_builder.Emit(m_module.types.U32(),
+                                      IL::Op::Binary,
+                                      static_cast<std::uint16_t>(IL::BinaryOp::LShr),
+                                      {bits, m_builder.ConstantU32(shift)},
+                                      {},
+                                      IL::NoPayload,
+                                      instruction.pc,
+                                      0,
+                                      false);
+            }
+            return m_builder.Emit(m_module.types.U32(),
+                                  IL::Op::Binary,
+                                  static_cast<std::uint16_t>(IL::BinaryOp::And),
+                                  {bits, m_builder.ConstantU32(0xFFu)},
+                                  {},
+                                  IL::NoPayload,
+                                  instruction.pc,
+                                  0,
+                                  false);
+        };
+
+        IL::ValueId result = m_builder.ConstantU32(0);
+        for (std::uint32_t index = 0; index < 4; ++index)
+        {
+            const std::uint32_t sel = (selector >> (8u * index)) & 0xFFu;
+            IL::ValueId piece = IL::InvalidValue;
+
+            if (sel < 8)
+            {
+                const IL::ValueId base = sel < 4 ? *src1 : *src0;
+                piece = extractByte(base, 8u * (sel & 3u));
+            }
+            else if (sel < 12)
+            {
+                // The sign of byte 1, 3, 5 or 7, replicated.
+                const std::uint32_t byteIndex = 2u * (sel - 8u) + 1u;
+                const IL::ValueId base = byteIndex < 4 ? *src1 : *src0;
+                const IL::ValueId sign = extractByte(base, 8u * (byteIndex & 3u) + 7u);
+                const IL::ValueId inverted = m_builder.UnaryValue(IL::UnaryOp::Not, m_module.types.U32(), sign, false);
+                piece = m_builder.Emit(m_module.types.U32(),
+                                       IL::Op::Binary,
+                                       static_cast<std::uint16_t>(IL::BinaryOp::And),
+                                       {inverted, m_builder.ConstantU32(0xFFu)},
+                                       {},
+                                       IL::NoPayload,
+                                       instruction.pc,
+                                       0,
+                                       false);
+            }
+            else if (sel == 12)
+            {
+                piece = m_builder.ConstantU32(0);
+            }
+            else
+            {
+                piece = m_builder.ConstantU32(0xFFu);
+            }
+
+            if (index == 0)
+            {
+                result = piece;
+                continue;
+            }
+
+            piece = m_builder.Emit(m_module.types.U32(),
+                                   IL::Op::Binary,
+                                   static_cast<std::uint16_t>(IL::BinaryOp::Shl),
+                                   {piece, m_builder.ConstantU32(8u * index)},
+                                   {},
+                                   IL::NoPayload,
+                                   instruction.pc,
+                                   0,
+                                   false);
+            result = m_builder.Emit(m_module.types.U32(),
+                                    IL::Op::Binary,
+                                    static_cast<std::uint16_t>(IL::BinaryOp::Or),
+                                    {result, piece},
+                                    {},
+                                    IL::NoPayload,
+                                    instruction.pc,
+                                    0,
+                                    false);
+        }
+
+        return WriteDest(instruction.operands[0], result, instruction.pc);
+    }
+
     // s_setreg_imm32_b32 writes a hardware register. The two the console's mesh
     // shaders set are FLAT_SCR_LO and FLAT_SCR_HI, the flat-scratch base: the
     // model has no scratch memory, so the write cannot reach a value it computes,
@@ -11526,6 +11642,7 @@ private:
         case Op::S_OrB64:
         case Op::S_XorB64:
         case Op::S_CselectB64:
+        case Op::S_Andn2B64:
         case Op::S_AndNot1B64:
         case Op::S_OrNot1B64:
         case Op::S_NandB64:
@@ -11939,6 +12056,8 @@ private:
             return LiftDot4Accumulate(instruction);
         case Op::V_MulLegacyF32:
             return LiftMulLegacy(instruction);
+        case Op::V_PermB32:
+            return LiftPermB32(instruction);
         case Op::V_CvtPkrtzF16F32:
             return LiftPackRoundToZero(instruction);
         case Op::V_CvtF32Ubyte0:

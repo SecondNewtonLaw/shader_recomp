@@ -147,6 +147,8 @@ foreach ($case in $cases) {
         "userdatavalues" = @("--test-abi", "--user-data-push", "4", "--user-data", "7,9,256,74565")
         "atomicf64" = @("--test-abi", "--user-data-push", "5")
         "sdwa" = @("--test-abi")
+        "perms" = @("--test-abi")
+        "andn2" = @("--test-abi")
         "memrealtime" = @("--test-abi")
         "imageloadmip" = @("--test-abi", "--user-data-push", "4")
         "imageatomicadd" = @("--test-abi", "--user-data-push", "4", "--image-format", "r32ui")

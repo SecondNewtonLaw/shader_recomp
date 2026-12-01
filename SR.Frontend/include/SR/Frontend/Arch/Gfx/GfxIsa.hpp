@@ -100,6 +100,9 @@ enum class Op : std::uint16_t
     S_MulkI32,
     S_Andn2B32,
     S_Orn2B32,
+    // RDNA2's SOP2 21: D = S0 & ~S1, distinct from the later generation's
+    // and_not1 (which negates the first source).
+    S_Andn2B64,
     S_AndNot1B32,
     S_OrNot1B32,
     S_Ff1I32B32,

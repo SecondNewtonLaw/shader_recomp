@@ -95,6 +95,9 @@ constexpr std::array kGfx10 = {
     Make(Encoding::Sop2, 24, Op::S_NandB32, "s_nand_b32", {OperandKind::Sdst, OperandKind::Ssrc, OperandKind::Ssrc}),
     Make(Encoding::Sop2, 26, Op::S_NorB32, "s_nor_b32", {OperandKind::Sdst, OperandKind::Ssrc, OperandKind::Ssrc}),
     Make(Encoding::Sop2, 28, Op::S_XnorB32, "s_xnor_b32", {OperandKind::Sdst, OperandKind::Ssrc, OperandKind::Ssrc}),
+    // SOP2 21 on RDNA2 is the 64-bit and-not: D = S0 & ~S1.
+    Make(Encoding::Sop2, 21, Op::S_Andn2B64, "s_andn2_b64",
+         {OperandKind::Sdst, OperandKind::Ssrc, OperandKind::Ssrc}),
     Make(Encoding::Sop2, 34, Op::S_AshrI32, "s_ashr_i32", {OperandKind::Sdst, OperandKind::Ssrc, OperandKind::Ssrc}),
     Make(Encoding::Sop2, 36, Op::S_BfmB32, "s_bfm_b32", {OperandKind::Sdst, OperandKind::Ssrc, OperandKind::Ssrc}),
     Make(Encoding::Sop2, 39, Op::S_BfeU32, "s_bfe_u32", {OperandKind::Sdst, OperandKind::Ssrc, OperandKind::Ssrc}),
@@ -325,6 +328,10 @@ constexpr std::array kGfx10 = {
          {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 895, Op::V_AddNcU32, "v_add_nc_i32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 886, Op::V_SubNcU32, "v_sub_nc_i32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
+    // VOP3 836: the byte permute. The table carried it at 580, a later
+    // generation's number.
+    Make(Encoding::Vop3, 836, Op::V_PermB32, "v_perm_b32",
+         {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src, OperandKind::Src}),
     Make(Encoding::Vop3, 264, Op::V_MulF32, "v_mul_f32", {OperandKind::Vgpr, OperandKind::Src, OperandKind::Src}),
     // The legacy multiply has a VOP3 spelling of its own (263), which title
     // content uses with an output modifier: the operand table already carries it
@@ -3181,6 +3188,8 @@ std::string_view ToString(Op op) noexcept
         return "s_andn2_b32";
     case Op::S_Orn2B32:
         return "s_orn2_b32";
+    case Op::S_Andn2B64:
+        return "s_andn2_b64";
     case Op::S_AndNot1B32:
         return "s_and_not1_b32";
     case Op::S_OrNot1B32:
