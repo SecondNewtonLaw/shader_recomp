@@ -15,6 +15,14 @@ option(WARNINGS_AS_ERRORS "Treat compiler warnings as errors." ON)
 option(ALLOW_NON_STANDARD_MATH "Enable non-standard fast-math optimizations." OFF)
 option(SR_GLSLANG_ORACLE "Build glslang as an independent SPIR-V producer for the test suite." OFF)
 option(BUILD_FUZZING "Build the SR.Fuzzing harness." OFF)
+# Consumer-facing switches: a parent project that already declares these dependencies
+# sets them OFF and provides the targets itself. The defaults keep a standalone build
+# exactly as it was.
+option(SR_MIMALLOC "Fetch mimalloc; OFF requires an existing mimalloc-static target." ON)
+option(SR_ZLIB "Fetch zlib; OFF requires an existing zlibstatic target." ON)
+option(SR_LIBASSERT "Fetch libassert; OFF skips it when the parent does not provide it." ON)
+option(SR_BUILD_CLI "Build the SR.CLI executable." ON)
+option(SR_BUILD_TOOLS "Build the SR.Tools executables." ON)
 option(SR_USE_LIBFUZZER "Build SR.Fuzzing with libFuzzer when available." ON)
 
 if (WIN32 AND NOT ENABLE_ASAN AND NOT ENABLE_UBSAN)
@@ -32,10 +40,31 @@ if (CXX_COMPILER_KIND STREQUAL "clang-cl")
 endif ()
 
 include(cmake/CPM.cmake)
-include(cmake/libassert.cmake)
-include(cmake/mimalloc.cmake)
+
+if (SR_LIBASSERT)
+    include(cmake/libassert.cmake)
+endif ()
+
+if (SR_MIMALLOC)
+    include(cmake/mimalloc.cmake)
+elseif (NOT TARGET mimalloc-static)
+    message(FATAL_ERROR
+            "SR_MIMALLOC is OFF but the parent project defines no 'mimalloc-static' target. "
+            "Provide one (mimalloc f8401befa675adb13b98decababd7fdc59572477, MI_BUILD_STATIC ON), "
+            "or configure with -DSR_MIMALLOC=ON.")
+endif ()
+
+# SR.Backend includes <spirv-tools/libspirv.h> for validation, so SPIRV-Tools is not
+# optional yet and is fetched unconditionally.
 include(cmake/spirv.cmake)
-include(cmake/zlib.cmake)
+
+if (SR_ZLIB)
+    include(cmake/zlib.cmake)
+elseif (NOT TARGET zlibstatic)
+    message(FATAL_ERROR
+            "SR_ZLIB is OFF but the parent project defines no 'zlibstatic' target. "
+            "Provide one (zlib v1.3.1), or configure with -DSR_ZLIB=ON.")
+endif ()
 
 include(CTest)
 if (BUILD_TESTING)
@@ -186,7 +215,9 @@ function(sr_add_library target)
     add_library(${target} STATIC ${ARGN})
     target_compile_options(${target} PRIVATE ${CXX_COMPILE_OPTIONS})
     target_link_options(${target} PRIVATE ${CXX_LINK_OPTIONS})
-    target_link_libraries(${target} PRIVATE mimalloc-static)
+    if (TARGET mimalloc-static)
+        target_link_libraries(${target} PRIVATE mimalloc-static)
+    endif ()
 
     if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${target}/include")
         target_include_directories(${target} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/${target}/include")
@@ -197,7 +228,9 @@ function(sr_add_executable target)
     add_executable(${target} ${ARGN})
     target_compile_options(${target} PRIVATE ${CXX_COMPILE_OPTIONS})
     target_link_options(${target} PRIVATE ${CXX_LINK_OPTIONS})
-    target_link_libraries(${target} PRIVATE mimalloc-static)
+    if (TARGET mimalloc-static)
+        target_link_libraries(${target} PRIVATE mimalloc-static)
+    endif ()
 endfunction()
 
 sr_add_library(SR.Common
@@ -218,6 +251,7 @@ sr_add_library(SR.Common
 )
 if (TARGET libassert::assert)
     target_link_libraries(SR.Common PUBLIC libassert::assert)
+    target_compile_definitions(SR.Common PRIVATE SR_HAVE_LIBASSERT=1)
 endif ()
 if (WIN32)
     # Symbolized stacks in the crash filter.
@@ -267,18 +301,22 @@ foreach (spirv_library SPIRV-Headers SPIRV-Tools-static SPIRV-Tools-opt)
     endif ()
 endforeach ()
 
-sr_add_executable(SR.CLI SR.CLI/main.cpp)
-target_link_libraries(SR.CLI PRIVATE SR.Frontend SR.Backend)
-set_target_properties(SR.CLI PROPERTIES OUTPUT_NAME "shader-recomp")
+if (SR_BUILD_CLI)
+    sr_add_executable(SR.CLI SR.CLI/main.cpp)
+    target_link_libraries(SR.CLI PRIVATE SR.Frontend SR.Backend)
+    set_target_properties(SR.CLI PROPERTIES OUTPUT_NAME "shader-recomp")
+endif ()
 
 find_package(Vulkan QUIET)
-if (Vulkan_FOUND)
+if (Vulkan_FOUND AND SR_BUILD_TOOLS)
     sr_add_executable(SR.ISAProbe SR.Tools/IsaProbe.cpp)
     target_link_libraries(SR.ISAProbe PRIVATE Vulkan::Vulkan)
     sr_add_executable(SR.VkRun SR.Tools/VkRun.cpp)
     target_link_libraries(SR.VkRun PRIVATE Vulkan::Vulkan)
     sr_add_executable(SR.VkDraw SR.Tools/VkDraw.cpp)
     target_link_libraries(SR.VkDraw PRIVATE Vulkan::Vulkan SR.Common)
+elseif (NOT SR_BUILD_TOOLS)
+    message(STATUS "SR_BUILD_TOOLS is OFF; the SR.Tools executables are not built")
 else ()
     message(STATUS "Vulkan was not found; SR.ISAProbe and SR.VkRun are disabled")
 endif ()

@@ -9,7 +9,9 @@
 #include <stdexcept>
 #include <string>
 
+#if defined(SR_HAVE_LIBASSERT)
 #include <libassert/assert.hpp>
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -186,6 +188,7 @@ void InstallAssertionHandler(std::string_view application, AssertionAction actio
     });
 #endif
 
+#if defined(SR_HAVE_LIBASSERT)
     libassert::set_failure_handler([](const libassert::assertion_info& info) {
         std::string message = "[" + g_application + "] " + std::string(info.action()) + " at " + std::string(info.location());
         if (info.message)
@@ -197,6 +200,11 @@ void InstallAssertionHandler(std::string_view application, AssertionAction actio
             throw std::runtime_error(message);
         std::abort();
     });
+#else
+    // Without libassert the process-wide handlers above are still installed;
+    // there are no assertion callbacks to forward.
+    (void)g_action;
+#endif
 }
 
 } // namespace SR
