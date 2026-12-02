@@ -41,6 +41,7 @@ void PrintUsage()
               << "         --shader-model <60..68> (the shader model --dxbc declares),\n"
               << "         --sign (run --dxbc through dxil.dll, which D3D12 requires),\n"
               << "         --retarget <output.dxil> (rewrite an existing container for PC and sign it),\n"
+              << "         --va-binding <table-root> <uav-root> <capacity> (the layer's VA tables),\n"
               << "         --dump-dxil <output.txt> (the module a container carries, as records),\n"
               << "         --gs-input <points|lines|lines-adj|triangles|triangles-adj>,\n"
               << "         --gs-output <points|line-strip|triangle-strip>, --gs-vertices <n>,\n"
@@ -94,6 +95,10 @@ int main(int argc, char** argv)
     std::string dxilOutput;
     std::string dxbcOutput;
     std::string retargetOutput;
+    bool vaBindingGiven = false;
+    std::uint32_t vaTableRoot = 0;
+    std::uint32_t vaUavRoot = 0;
+    std::uint32_t vaCapacity = 0;
     std::string rewriteOutput;
     bool dumpBlocks = false;
     std::string appendOutput;
@@ -322,6 +327,15 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (argument == "--va-binding" && i + 3 < argc)
+        {
+            vaTableRoot = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            vaUavRoot = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            vaCapacity = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            vaBindingGiven = true;
+            continue;
+        }
+
         if (argument == "--append-constant" && i + 1 < argc)
         {
             appendOutput = argv[++i];
@@ -491,7 +505,14 @@ int main(int argc, char** argv)
     {
         // Nothing is lifted: the source module already holds the program, and only
         // its triple and container are replaced.
-        const SR::Backend::DXIL::ContainerOptions options;
+        SR::Backend::DXIL::ContainerOptions options;
+        if (vaBindingGiven)
+        {
+            options.vaBinding.tableRootIndex = vaTableRoot;
+            options.vaBinding.tableCapacity = vaCapacity;
+            options.vaBinding.uavRangeRootIndex = vaUavRoot;
+            options.vaBinding.uavCapacity = vaCapacity;
+        }
         const auto retargeted = SR::Backend::DXIL::RetargetContainer(bytes, options);
         if (!retargeted)
         {
@@ -601,6 +622,13 @@ int main(int argc, char** argv)
         SR::Backend::DXIL::ContainerOptions options;
         options.entry = (shader && !shader->entryPoint.empty()) ? shader->entryPoint : "main";
         options.shaderModel = dxilShaderModel;
+    if (vaBindingGiven)
+    {
+        options.vaBinding.tableRootIndex = vaTableRoot;
+        options.vaBinding.tableCapacity = vaCapacity;
+        options.vaBinding.uavRangeRootIndex = vaUavRoot;
+        options.vaBinding.uavCapacity = vaCapacity;
+    }
         const auto blob = SR::Backend::DXIL::LowerToContainer(*module, options);
         if (!blob)
         {

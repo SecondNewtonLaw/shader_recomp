@@ -11,6 +11,7 @@
 #include "SR/Backend/DXIL/Rewrite.hpp"
 #include "SR/Backend/DXIL/Parse.hpp"
 #include "SR/Backend/DXIL/Lower.hpp"
+#include "SR/Backend/DXIL/VaBinding.hpp"
 
 namespace SR::Backend::DXIL {
 namespace {
@@ -84,6 +85,30 @@ ProgramHeader ReadProgramHeader(std::span<const std::uint8_t> body)
 bool IsBitcode(std::span<const std::uint8_t> bytes)
 {
     return bytes.size() >= 4 && ReadU32(bytes, 0) == 0xDEC04342u;
+}
+
+// The container keeps the source's Feature Info part; the module's declared features
+// have to be reflected there or the validator refuses the container.
+void PatchFeatureInfo(std::vector<std::uint8_t>& container, std::uint32_t flags)
+{
+    if (container.size() < 32 || ReadU32(container, 0) != 0x43425844u)
+        return;
+    const std::uint32_t count = ReadU32(container, 28);
+    if (count > 32)
+        return;
+    for (std::uint32_t index = 0; index < count; ++index)
+    {
+        const std::uint32_t offset = ReadU32(container, 32 + 4 * index);
+        if (offset + 12 > container.size())
+            return;
+        if (std::memcmp(container.data() + offset, "SFI0", 4) != 0)
+            continue;
+        container[offset + 8] = static_cast<std::uint8_t>(flags & 0xFF);
+        container[offset + 9] = static_cast<std::uint8_t>((flags >> 8) & 0xFF);
+        container[offset + 10] = static_cast<std::uint8_t>((flags >> 16) & 0xFF);
+        container[offset + 11] = static_cast<std::uint8_t>((flags >> 24) & 0xFF);
+        return;
+    }
 }
 
 // A PC container: the reflection parts the source carried, then the program with its
@@ -377,26 +402,66 @@ Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8
             psv = part.body;
     }
 
-    // A console shader whose memory operands are raw GPU virtual addresses needs
-    // the VA binding rewrite, which is not implemented yet. Refuse by name rather
-    // than emit a module the runtime will not accept.
+    // A console shader reaches memory through raw GPU virtual addresses. With the
+    // layer's binding, each access becomes a lookup in its range table and an access
+    // through the typed UAV the table names; the module moves to shader model 6.6 for
+    // createHandleFromBinding. Without a binding, it is refused by name.
     const auto parsed = ParseModule(*retargeted);
     if (!parsed)
         return std::unexpected(parsed.error());
+
+    const DxilFunction* consoleFunction = nullptr;
     for (const DxilFunction& function : parsed->functions)
     {
-        if (function.name.rfind("xbox.", 0) != 0)
-            continue;
-        const bool isStore = function.name.find("store") != std::string::npos;
+        if (function.name.rfind("xbox.", 0) == 0)
+        {
+            consoleFunction = &function;
+            break;
+        }
+    }
+
+    if (consoleFunction != nullptr && options.vaBinding.tableCapacity == 0)
+    {
+        const bool isStore = consoleFunction->name.find("store") != std::string::npos;
         std::string message =
             std::string("console global ") + (isStore ? "store" : "load") +
-            " needs a VA binding map: the module calls '" + function.name +
+            " needs a VA binding map: the module calls '" + consoleFunction->name +
             "', whose i64 operand is a raw GPU virtual address read through the resource handle, and no "
             "dx.op " + (isStore ? "store" : "load") + " can address one";
         return std::unexpected(Diagnostic::Error("SR-DXIL-032", std::move(message), 0));
     }
 
-    const auto assembled = AssembleProgram(parts, header, *retargeted, {});
+    std::vector<std::uint8_t> module = *retargeted;
+    std::vector<std::uint8_t> psvOut(psv.begin(), psv.end());
+    std::uint32_t featureFlags = 0;
+    ProgramHeader emitted = header;
+    if (consoleFunction != nullptr)
+    {
+        VaBindingContract contract;
+        contract.tableCapacity = options.vaBinding.tableCapacity;
+        contract.uavCount = options.vaBinding.uavCapacity != 0 ? options.vaBinding.uavCapacity
+                                                              : options.vaBinding.tableCapacity;
+        const auto bound = BindVaAddresses(module, psv, contract);
+        if (!bound)
+            return std::unexpected(bound.error());
+        module = std::move(bound->bitcode);
+        psvOut = std::move(bound->psv0);
+        featureFlags = static_cast<std::uint32_t>(bound->featureFlags);
+        // Keep the features the source already declared (wave ops, doubles, ...) and
+        // add the ones the lowering needs.
+        for (const Part& part : parts)
+        {
+            if (part.fourcc == "SFI0" && part.body.size() >= 4)
+                featureFlags |= ReadU32(part.body, 0);
+        }
+        if (bound->bumpedShaderModel)
+        {
+            emitted.programVersion = (header.programVersion & ~0xFu) | 6u;
+            emitted.dxilVersion = 0x106u;
+        }
+    }
+
+    const auto assembled = AssembleProgram(parts, emitted, module, psvOut);
     if (!assembled)
         return std::unexpected(assembled.error());
 
@@ -405,7 +470,9 @@ Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8
     // the runtime accepts. Signing also runs the validator, which is what turns a
     // module carrying constructs DXIL does not define into a diagnostic here
     // rather than a corrupt-shader error in the runtime.
-    return SignContainer(*assembled);
+    std::vector<std::uint8_t> signed_ = *assembled;
+    PatchFeatureInfo(signed_, featureFlags);
+    return SignContainer(signed_);
 }
 
 } // namespace SR::Backend::DXIL
