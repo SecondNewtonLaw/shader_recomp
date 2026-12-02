@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <iterator>
+#include <limits>
 #include <utility>
 
 #include "BitcodeReader.hpp"
@@ -15,6 +16,9 @@
 
 namespace SR::Backend::DXIL {
 namespace {
+
+std::int64_t DecodeSigned(std::uint64_t value);
+std::uint64_t EncodeSigned(std::int64_t value);
 
 Diagnostic MakeError(std::string code, std::string message)
 {
@@ -158,6 +162,58 @@ bool DescribeInstruction(unsigned code, InstructionShape& shape)
     }
 }
 
+bool DescribeInstruction(unsigned code, const std::vector<std::uint64_t>& values,
+                         InstructionShape& shape)
+{
+    if (!DescribeInstruction(code, shape))
+        return false;
+
+    switch (code)
+    {
+    case 6:  // EXTRACTELEMENT: [vec, index] - both references
+    case 7:  // INSERTELEMENT: [vec, element, index]
+        break;
+    case 10: // RET: [] or [opty, opval]
+        shape.valueOperands = values.size() == 2 ? std::vector<unsigned>{1} : std::vector<unsigned>{};
+        break;
+    case 11: // BR: [bb] or [bb, bb, cond]
+        shape.valueOperands = values.size() == 3 ? std::vector<unsigned>{2} : std::vector<unsigned>{};
+        break;
+    case 13: // INVOKE: [attr, cc, fnty, fnid, args..., bb1, bb2]
+        shape.valueOperands = {3};
+        shape.trailingValuesFrom = 4;
+        break;
+    case 16: // PHI: [ty, (sign-rotated distance, bb#) x n]
+        shape.signedValueOperands.clear();
+        for (unsigned index = 1; index < values.size(); index += 2)
+            shape.signedValueOperands.push_back(index);
+        break;
+    case 19: // ALLOCA: [instty, opty, absolute id, align]
+        shape.absoluteOperands = {2};
+        break;
+    case 20: // LOAD: [opty, op, align, vol]
+        shape.valueOperands = {1};
+        break;
+    case 27: // INSERTVAL: [opval, opval, n x index]
+        shape.valueOperands = {0, 1};
+        break;
+    case 43: // GEP: [inbounds, sourceType, opval, indices...]
+        shape.valueOperands = {2};
+        for (unsigned index = 3; index < values.size(); ++index)
+            shape.valueOperands.push_back(index);
+        break;
+    case 8: // SHUFFLEVECTOR: [v1, v2, mask]
+        shape.valueOperands = {0, 1, 2};
+        break;
+    case 36: // the obsolete select form: [true, false, condition]
+        shape.valueOperands = {0, 1, 2};
+        break;
+    default:
+        break;
+    }
+    return true;
+}
+
 namespace {
 
 // Reads the whole stream into blocks. The reader hands items back depth first, so a
@@ -299,11 +355,20 @@ std::vector<RewriteBlock*> FunctionBodies(RewriteModule& module)
 }
 
 Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex, unsigned afterInstruction,
-                                const std::vector<InsertedRecord>& records)
+                                const std::vector<InsertedRecord>& records, unsigned valueBase)
 {
-    auto base = ValueBase(module);
-    if (!base)
-        return std::unexpected(base.error());
+    unsigned baseValue = 0;
+    if (valueBase != 0)
+    {
+        baseValue = valueBase;
+    }
+    else
+    {
+        auto base = ValueBase(module);
+        if (!base)
+            return std::unexpected(base.error());
+        baseValue = *base;
+    }
 
     std::vector<RewriteBlock*> bodies = FunctionBodies(module);
     if (bodyIndex >= bodies.size())
@@ -324,14 +389,19 @@ Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex, unsig
         RewriteBlock::Entry& entry = body.entries[index];
         if (entry.isBlock)
         {
-            if (!placed)
+            // A body's constants block sits before its instructions; the insertion
+            // point is the first entry once the requested instruction is reached,
+            // not the first block.
+            if (!placed && instruction >= afterInstruction)
+            {
                 insertAt = index;
-            placed = true;
-            continue; // a nested block holds no instructions and is copied as it is
+                placed = true;
+            }
+            continue;
         }
 
         InstructionShape shape;
-        if (!DescribeInstruction(entry.record.code, shape))
+        if (!DescribeInstruction(entry.record.code, entry.record.values, shape))
             return std::unexpected(MakeError("SR-DXIL-056", "the rewriter cannot decode a function-body record with code " +
                                                                std::to_string(entry.record.code)));
 
@@ -343,6 +413,13 @@ Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex, unsig
 
         if (insertedValues != 0 && instruction >= afterInstruction)
         {
+            const std::uint64_t insertionId = static_cast<std::uint64_t>(baseValue) +
+                                              static_cast<std::uint64_t>(afterInstruction);
+            for (const unsigned position : shape.absoluteOperands)
+            {
+                if (position < entry.record.values.size() && entry.record.values[position] >= insertionId)
+                    entry.record.values[position] += insertedValues;
+            }
             for (unsigned position = 0; position < entry.record.values.size(); ++position)
             {
                 const bool explicitValue =
@@ -351,12 +428,32 @@ Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex, unsig
                 if (!explicitValue && position < shape.trailingValuesFrom)
                     continue;
 
+                // A forward reference is stored as a wrapped 32-bit distance, so the
+                // target has to be recovered in the same width.
                 const std::uint64_t distance = entry.record.values[position];
-                const std::int64_t target =
-                    static_cast<std::int64_t>(instruction) - static_cast<std::int64_t>(distance);
-                if (target < static_cast<std::int64_t>(afterInstruction))
+                const std::int32_t target = static_cast<std::int32_t>(
+                    static_cast<std::uint32_t>(instruction) - static_cast<std::uint32_t>(distance));
+                if (target < static_cast<std::int32_t>(afterInstruction))
                     entry.record.values[position] = distance + insertedValues;
             }
+        }
+
+        // A phi's incoming value can sit after the insertion even when the phi is
+        // before it, so its signed distance follows both ends.
+        for (const unsigned position : shape.signedValueOperands)
+        {
+            if (position >= entry.record.values.size())
+                continue;
+            const std::int64_t distance = DecodeSigned(entry.record.values[position]);
+            const std::int32_t target = static_cast<std::int32_t>(
+                static_cast<std::uint32_t>(instruction) - static_cast<std::uint32_t>(distance));
+            std::int64_t shift = 0;
+            if (static_cast<std::int32_t>(instruction) >= static_cast<std::int32_t>(afterInstruction))
+                shift += static_cast<std::int64_t>(insertedValues);
+            if (target >= static_cast<std::int32_t>(afterInstruction))
+                shift -= static_cast<std::int64_t>(insertedValues);
+            if (shift != 0)
+                entry.record.values[position] = EncodeSigned(distance + shift);
         }
 
         instruction += shape.producesValue ? 1 : 0;
@@ -368,7 +465,7 @@ Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex, unsig
     unsigned carried = 0;
     for (const InsertedRecord& record : records)
     {
-        const std::int64_t here = static_cast<std::int64_t>(*base) +
+        const std::int64_t here = static_cast<std::int64_t>(baseValue) +
                                   static_cast<std::int64_t>(afterInstruction) + static_cast<std::int64_t>(carried);
         RewriteBlock::Entry entry;
         entry.isBlock = false;
@@ -493,6 +590,24 @@ unsigned RotateSign(std::int64_t value)
     return (static_cast<unsigned>(-value) << 1) | 1u;
 }
 
+std::int64_t DecodeSigned(std::uint64_t value)
+{
+    if ((value & 1) == 0)
+        return static_cast<std::int64_t>(value >> 1);
+    if (value != 1)
+        return -static_cast<std::int64_t>(value >> 1);
+    return std::numeric_limits<std::int64_t>::min();
+}
+
+std::uint64_t EncodeSigned(std::int64_t value)
+{
+    if (value == std::numeric_limits<std::int64_t>::min())
+        return 1;
+    if (value >= 0)
+        return static_cast<std::uint64_t>(value) << 1;
+    return (static_cast<std::uint64_t>(-value) << 1) | 1u;
+}
+
 RewriteBlock* FindChild(RewriteBlock& block, unsigned id)
 {
     for (RewriteBlock::Entry& entry : block.entries)
@@ -507,7 +622,7 @@ RewriteBlock* FindChild(RewriteBlock& block, unsigned id)
 // names them. A target below the first instruction - a constant, a global, a function -
 // moves when a constant is appended, so every such distance grows by the same amount;
 // a target inside the function does not, because both ends move together.
-void ShiftConstantReferences(RewriteBlock& body, unsigned delta)
+void ShiftConstantReferences(RewriteBlock& body, unsigned delta, unsigned localExtra, unsigned moduleValues)
 {
     if (delta == 0)
         return;
@@ -519,9 +634,24 @@ void ShiftConstantReferences(RewriteBlock& body, unsigned delta)
             continue;
 
         InstructionShape shape;
-        if (!DescribeInstruction(entry.record.code, shape))
+        if (!DescribeInstruction(entry.record.code, entry.record.values, shape))
             continue;
 
+        for (const unsigned position : shape.absoluteOperands)
+        {
+            if (position < entry.record.values.size() && entry.record.values[position] >= moduleValues)
+                entry.record.values[position] += delta;
+        }
+        for (const unsigned position : shape.signedValueOperands)
+        {
+            if (position >= entry.record.values.size())
+                continue;
+            const std::int64_t distance = DecodeSigned(entry.record.values[position]);
+            const std::int32_t target = static_cast<std::int32_t>(
+                static_cast<std::uint32_t>(instruction) - static_cast<std::uint32_t>(distance));
+            if (target + static_cast<std::int32_t>(localExtra) < 0)
+                entry.record.values[position] = EncodeSigned(distance + static_cast<std::int64_t>(delta));
+        }
         for (unsigned position = 0; position < entry.record.values.size(); ++position)
         {
             const bool explicitValue =
@@ -529,9 +659,13 @@ void ShiftConstantReferences(RewriteBlock& body, unsigned delta)
             if (!explicitValue && position < shape.trailingValuesFrom)
                 continue;
 
-            const std::int64_t target = static_cast<std::int64_t>(instruction) -
-                                        static_cast<std::int64_t>(entry.record.values[position]);
-            if (target < 0)
+            const std::int32_t target = static_cast<std::int32_t>(
+                static_cast<std::uint32_t>(instruction) -
+                static_cast<std::uint32_t>(entry.record.values[position]));
+            // A function body's own constants and arguments sit between the module
+            // values and the instructions; they move with the instructions, so only
+            // a target that is still below them moves when a module constant is added.
+            if (target + static_cast<std::int32_t>(localExtra) < 0)
                 entry.record.values[position] += delta;
         }
 
@@ -557,6 +691,70 @@ void Describe(const RewriteBlock& block, unsigned depth, std::string& out)
 }
 
 } // namespace
+
+// The values a body defines before its first instruction: its arguments and the
+// constants its own block carries, in definition order.
+std::vector<unsigned> BodyLocalValues(RewriteModule& module)
+{
+    std::vector<unsigned> result;
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    if (moduleBlock == nullptr)
+        return result;
+
+    std::vector<unsigned> definedTypes;
+    for (const RewriteBlock::Entry& entry : moduleBlock->entries)
+    {
+        if (entry.isBlock || entry.record.code != 8 || entry.record.values.size() < 3)
+            continue;
+        if (entry.record.values[2] == 0)
+            definedTypes.push_back(static_cast<unsigned>(entry.record.values[0]));
+    }
+
+    std::map<unsigned, unsigned> functionParams;
+    if (RewriteBlock* types = FindChild(*moduleBlock, 17))
+    {
+        unsigned id = 0;
+        for (const RewriteBlock::Entry& entry : types->entries)
+        {
+            if (entry.isBlock)
+                continue;
+            const unsigned code = entry.record.code;
+            if (code == 1 || code == 19)
+                continue;
+            if (code == 9 && entry.record.values.size() >= 2)
+                functionParams[id] = static_cast<unsigned>(entry.record.values.size() - 2);
+            ++id;
+        }
+    }
+
+    std::size_t bodyIndex = 0;
+    for (RewriteBlock::Entry& entry : moduleBlock->entries)
+    {
+        if (!entry.isBlock || entry.block->id != 12)
+            continue;
+        unsigned extra = 0;
+        if (bodyIndex < definedTypes.size())
+        {
+            const auto found = functionParams.find(definedTypes[bodyIndex]);
+            if (found != functionParams.end())
+                extra = found->second;
+        }
+        for (const RewriteBlock::Entry& item : entry.block->entries)
+        {
+            if (!item.isBlock || item.block->id != 11)
+                continue;
+            for (const RewriteBlock::Entry& constant : item.block->entries)
+            {
+                if (constant.isBlock || constant.record.code == 1)
+                    continue;
+                ++extra;
+            }
+        }
+        result.push_back(extra);
+        ++bodyIndex;
+    }
+    return result;
+}
 
 Result<unsigned> AppendNamedStruct(RewriteModule& module, const std::string& name,
                                    const std::vector<unsigned>& fields)
@@ -624,9 +822,20 @@ Result<unsigned> AppendIntConstant(RewriteModule& module, unsigned typeId, std::
     constants->entries.push_back(std::move(integer));
 
     // One value was added below the instruction region, so every reference that points
-    // there moves by one.
-    for (RewriteBlock* body : FunctionBodies(module))
-        ShiftConstantReferences(*body, 1);
+    // there moves by one. A body's arguments and its own constants move with it.
+    std::vector<RewriteBlock*> bodies = FunctionBodies(module);
+    std::vector<unsigned> extras = BodyLocalValues(module);
+    unsigned moduleValues = 0;
+    if (RewriteBlock* block = FindChild(module.root, 8))
+    {
+        for (const RewriteBlock::Entry& entry : block->entries)
+        {
+            if (!entry.isBlock && (entry.record.code == 7 || entry.record.code == 8))
+                ++moduleValues;
+        }
+    }
+    for (std::size_t index = 0; index < bodies.size(); ++index)
+        ShiftConstantReferences(*bodies[index], 1, index < extras.size() ? extras[index] : 0, moduleValues);
 
     return 0xFFFFFFFFu; // the caller resolves the id through ValueBase when it needs it
 }

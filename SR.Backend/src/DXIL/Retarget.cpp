@@ -90,13 +90,17 @@ bool IsBitcode(std::span<const std::uint8_t> bytes)
 // bitcode. XDAT lives inside the old program part, so it does not survive; STAT
 // repeats a declaration-only module and is not carried over.
 Result<std::vector<std::uint8_t>> AssembleProgram(const std::vector<Part>& parts, const ProgramHeader& header,
-                                                 std::span<const std::uint8_t> bitcode)
+                                                 std::span<const std::uint8_t> bitcode,
+                                                 std::span<const std::uint8_t> psv)
 {
     std::vector<std::pair<std::string, std::vector<std::uint8_t>>> kept;
     for (const Part& part : parts)
     {
-        if (part.fourcc == "SFI0" || part.fourcc == "ISG1" || part.fourcc == "OSG1" || part.fourcc == "PSV0")
+        if (part.fourcc == "SFI0" || part.fourcc == "ISG1" || part.fourcc == "OSG1")
             kept.emplace_back(part.fourcc, part.body);
+        else if (part.fourcc == "PSV0")
+            kept.emplace_back(part.fourcc, psv.empty() ? part.body
+                                                       : std::vector<std::uint8_t>(psv.begin(), psv.end()));
     }
 
     std::vector<std::uint8_t> programPart;
@@ -172,7 +176,7 @@ Result<std::vector<std::uint8_t>> InsertProbeContainer(const std::vector<std::ui
     if (!rewritten)
         return std::unexpected(rewritten.error());
 
-    const auto assembled = AssembleProgram(parts, header, *rewritten);
+    const auto assembled = AssembleProgram(parts, header, *rewritten, {});
     if (!assembled)
         return std::unexpected(assembled.error());
     return SignContainer(*assembled);
@@ -206,7 +210,7 @@ Result<std::vector<std::uint8_t>> AppendConstantProbe(const std::vector<std::uin
     if (!rewritten)
         return std::unexpected(rewritten.error());
 
-    const auto assembled = AssembleProgram(parts, header, *rewritten);
+    const auto assembled = AssembleProgram(parts, header, *rewritten, {});
     if (!assembled)
         return std::unexpected(assembled.error());
     return SignContainer(*assembled);
@@ -239,7 +243,7 @@ Result<std::vector<std::uint8_t>> AppendTypeProbe(const std::vector<std::uint8_t
     if (!rewritten)
         return std::unexpected(rewritten.error());
 
-    const auto assembled = AssembleProgram(parts, header, *rewritten);
+    const auto assembled = AssembleProgram(parts, header, *rewritten, {});
     if (!assembled)
         return std::unexpected(assembled.error());
     return SignContainer(*assembled);
@@ -308,7 +312,7 @@ Result<std::vector<std::uint8_t>> RewriteContainer(const std::vector<std::uint8_
     if (!rewritten)
         return std::unexpected(rewritten.error());
 
-    const auto assembled = AssembleProgram(parts, header, *rewritten);
+    const auto assembled = AssembleProgram(parts, header, *rewritten, {});
     if (!assembled)
         return std::unexpected(assembled.error());
     return SignContainer(*assembled);
@@ -317,6 +321,9 @@ Result<std::vector<std::uint8_t>> RewriteContainer(const std::vector<std::uint8_
 Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8_t>& source,
                                                     const ContainerOptions& options)
 {
+    // The VA contract is fixed by the layer; the options carry the runtime binding
+    // table, which is read by the shader at dispatch time, not by this pass.
+    (void)options;
     const std::vector<Part> parts = ReadParts(source);
     if (parts.empty())
         return std::unexpected(
@@ -354,56 +361,42 @@ Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8
         return std::unexpected(
             Diagnostic::Error("SR-DXIL-044", "the container has no part holding DXIL bitcode", 0));
 
-    // The module keeps everything it says about itself; only the triple and the
-    // named metadata DXIL does not define are touched.
+    // The module keeps everything it says about itself; only the triple, the named
+    // metadata DXIL does not define, and the console memory intrinsics are touched.
     const auto bitcode = std::span<const std::uint8_t>(program->body)
                              .subspan(8 + header.bitcodeOffset, header.bitcodeSize);
 
-    // A console shader that reads or writes through a raw address cannot be
-    // retargeted by rewriting it: the address is a GPU virtual address read out of
-    // the resource, and no dx.op load or store takes one. Refusing here names the
-    // call and its address source, which is what a VA-to-handle binding map would
-    // have to answer.
-    const auto parsed = ParseModule(bitcode);
-    if (!parsed)
-        return std::unexpected(parsed.error());
-
-    for (const DxilFunction& function : parsed->functions)
-    {
-        // Every console memory intrinsic takes a raw GPU virtual address: the stores
-        // and the loads alike. The PC validator knows neither the names nor the
-        // anonymous struct they return, so the module cannot be signed until they
-        // are rewritten against the layer's table.
-        if (function.name.rfind("xbox.", 0) != 0)
-            continue;
-
-        // The rewrite itself needs the module rewriter - value numbering, def-use
-        // and re-emission - which does not exist yet, so the refusal states the
-        // contract the layer supplies and what would be done with it. Naming the
-        // indices is deliberate: it shows the table the pass would read is in the
-        // caller's hands, and it is what a diagnostic needs to be actionable.
-        const bool isStore = function.name.find("store") != std::string::npos;
-        const bool hasTable = options.vaBinding.tableCapacity != 0 && options.vaBinding.uavCapacity != 0;
-        std::string message =
-            std::string("console global ") + (isStore ? "store" : "load") + " needs a VA binding map: the module calls '" + function.name +
-            "', whose i64 operand is a raw GPU virtual address read through the resource handle, and no "
-            "dx.op " + (isStore ? "store" : "load") + " can address one";
-        if (hasTable)
-        {
-            message += "; the layer supplied the table (SRV root " +
-                       std::to_string(options.vaBinding.tableRootIndex) + ", " +
-                       std::to_string(options.vaBinding.tableCapacity) + " entries; UAV root " +
-                       std::to_string(options.vaBinding.uavRangeRootIndex) + ", " +
-                       std::to_string(options.vaBinding.uavCapacity) +
-                       " descriptors), but rewriting the store needs the module rewriter";
-        }
-        return std::unexpected(Diagnostic::Error("SR-DXIL-032", std::move(message), 0));
-    }
     const auto retargeted = TranscodeModule(bitcode, TranscodeOptions{});
     if (!retargeted)
         return std::unexpected(retargeted.error());
 
-    const auto assembled = AssembleProgram(parts, header, *retargeted);
+    std::span<const std::uint8_t> psv;
+    for (const Part& part : parts)
+    {
+        if (part.fourcc == "PSV0")
+            psv = part.body;
+    }
+
+    // A console shader whose memory operands are raw GPU virtual addresses needs
+    // the VA binding rewrite, which is not implemented yet. Refuse by name rather
+    // than emit a module the runtime will not accept.
+    const auto parsed = ParseModule(*retargeted);
+    if (!parsed)
+        return std::unexpected(parsed.error());
+    for (const DxilFunction& function : parsed->functions)
+    {
+        if (function.name.rfind("xbox.", 0) != 0)
+            continue;
+        const bool isStore = function.name.find("store") != std::string::npos;
+        std::string message =
+            std::string("console global ") + (isStore ? "store" : "load") +
+            " needs a VA binding map: the module calls '" + function.name +
+            "', whose i64 operand is a raw GPU virtual address read through the resource handle, and no "
+            "dx.op " + (isStore ? "store" : "load") + " can address one";
+        return std::unexpected(Diagnostic::Error("SR-DXIL-032", std::move(message), 0));
+    }
+
+    const auto assembled = AssembleProgram(parts, header, *retargeted, {});
     if (!assembled)
         return std::unexpected(assembled.error());
 

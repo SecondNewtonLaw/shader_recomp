@@ -97,9 +97,14 @@ struct InsertedRecord
 // Insert `records` after the `afterInstruction`-th value-producing instruction of the
 // body (0 = before the first), and shift every reference that pointed before the
 // insertion point so it still points at the same value. A reference that pointed
-// after it does not move: both ends shift together.
+// after it does not move: both ends shift together. `valueBase` overrides the value
+// id of the body's first instruction when the body carries values of its own (its
+// arguments and a function-local constants block), which the module count does not
+// see.
 [[nodiscard]] Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex,
-                                              unsigned afterInstruction, const std::vector<InsertedRecord>& records);
+                                              unsigned afterInstruction,
+                                              const std::vector<InsertedRecord>& records,
+                                              unsigned valueBase = 0);
 
 // The shape of a function-body record: which operands are value references and
 // whether it produces a value. Anything not described is refused rather than guessed
@@ -110,10 +115,22 @@ struct InstructionShape
     // Explicit value operands, and a point from which every remaining operand is one.
     std::vector<unsigned> valueOperands;
     unsigned trailingValuesFrom = ~0u;
+    // Operands that hold an absolute value id rather than a distance: an alloca's
+    // element count.
+    std::vector<unsigned> absoluteOperands;
+    // Operands whose distance is stored sign-rotated (a phi's incoming values).
+    std::vector<unsigned> signedValueOperands;
     bool producesValue = false;
 };
 
 [[nodiscard]] bool DescribeInstruction(unsigned code, InstructionShape& shape);
+
+// The same description for one concrete record. Several instructions state their
+// value operands by position in a list (a phi alternates value and block, a gep has
+// one pointer and any number of indices, a branch carries its condition third), so
+// the record's shape is what decides which operands are references.
+[[nodiscard]] bool DescribeInstruction(unsigned code, const std::vector<std::uint64_t>& values,
+                                       InstructionShape& shape);
 
 // Duplicate the first value-producing instruction of the first function body and
 // insert it after itself. Nothing depends on the result: it exists so that the
