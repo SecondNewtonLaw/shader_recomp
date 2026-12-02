@@ -76,6 +76,10 @@ struct ContainerOptions
 // constant reference, and a module that still validates proves the shift is right.
 [[nodiscard]] Result<std::vector<std::uint8_t>> AppendConstantProbe(const std::vector<std::uint8_t>& source);
 
+// Append %dx.types.ResBind to the container's module and sign it: the type the two
+// handles of the VA binding are created from, added to a module that never had it.
+[[nodiscard]] Result<std::vector<std::uint8_t>> AppendTypeProbe(const std::vector<std::uint8_t>& source);
+
 // Duplicate one instruction of the container's module and insert it after itself,
 // then sign. This is the rewriter's insertion path under the validator: every
 // reference that follows the insertion has to be shifted or the module is refused.

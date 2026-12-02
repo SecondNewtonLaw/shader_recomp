@@ -79,6 +79,12 @@ struct InsertedRecord
 // which is what this rewrites; references inside a function do not move.
 [[nodiscard]] Result<unsigned> AppendIntConstant(RewriteModule& module, unsigned typeId, std::uint64_t bits);
 
+// Append a named struct type and return its id. The type block's entry count is bumped
+// with it, because the reader expects every id it can be handed to be defined before the
+// first function.
+[[nodiscard]] Result<unsigned> AppendNamedStruct(RewriteModule& module, const std::string& name,
+                                                 const std::vector<unsigned>& fields);
+
 // How many values the module has before the first function body: one per global and
 // one per function declaration, then one per constant. Instruction value ids start
 // there, which is what makes an absolute id meaningful.

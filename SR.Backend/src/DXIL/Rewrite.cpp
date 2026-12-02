@@ -558,6 +558,50 @@ void Describe(const RewriteBlock& block, unsigned depth, std::string& out)
 
 } // namespace
 
+Result<unsigned> AppendNamedStruct(RewriteModule& module, const std::string& name,
+                                   const std::vector<unsigned>& fields)
+{
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    if (moduleBlock == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-054", "the bitstream has no module block"));
+    RewriteBlock* types = FindChild(*moduleBlock, 17);
+    if (types == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-061", "the module has no type block"));
+
+    // NUMENTRY is the first record of the type block: the count the reader expects to
+    // find defined before it reaches any function.
+    unsigned count = 0;
+    for (const RewriteBlock::Entry& entry : types->entries)
+    {
+        if (!entry.isBlock && entry.record.code == 1 && !entry.record.values.empty())
+            count = static_cast<unsigned>(entry.record.values.front());
+    }
+
+    // The name is its own record, immediately before the struct that carries it.
+    RewriteBlock::Entry named;
+    named.isBlock = false;
+    named.record.code = 19;
+    for (const char character : name)
+        named.record.values.push_back(static_cast<unsigned char>(character));
+    types->entries.push_back(std::move(named));
+
+    RewriteBlock::Entry structure;
+    structure.isBlock = false;
+    structure.record.code = 20;
+    structure.record.values.push_back(0); // not packed
+    for (const unsigned field : fields)
+        structure.record.values.push_back(field);
+    types->entries.push_back(std::move(structure));
+
+    for (RewriteBlock::Entry& entry : types->entries)
+    {
+        if (!entry.isBlock && entry.record.code == 1 && !entry.record.values.empty())
+            entry.record.values.front() = count + 1;
+    }
+
+    return count; // the new type's id
+}
+
 Result<unsigned> AppendIntConstant(RewriteModule& module, unsigned typeId, std::uint64_t bits)
 {
     RewriteBlock* moduleBlock = FindChild(module.root, 8);

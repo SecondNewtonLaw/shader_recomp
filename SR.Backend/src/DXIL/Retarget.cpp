@@ -212,6 +212,39 @@ Result<std::vector<std::uint8_t>> AppendConstantProbe(const std::vector<std::uin
     return SignContainer(*assembled);
 }
 
+Result<std::vector<std::uint8_t>> AppendTypeProbe(const std::vector<std::uint8_t>& source)
+{
+    const std::vector<Part> parts = ReadParts(source);
+    if (parts.empty())
+        return std::unexpected(Diagnostic::Error("SR-DXIL-043", "the source is not a DXBC container", 0));
+
+    const Part* program = nullptr;
+    ProgramHeader header;
+    if (!LocateProgram(parts, program, header))
+        return std::unexpected(Diagnostic::Error("SR-DXIL-044", "the container has no part holding DXIL bitcode", 0));
+
+    const auto bitcode = std::span<const std::uint8_t>(program->body)
+                             .subspan(8 + header.bitcodeOffset, header.bitcodeSize);
+
+    auto module = ReadBitstream(bitcode);
+    if (!module)
+        return std::unexpected(module.error());
+
+    // ResBind is { i32, i32, i32, i8 }: lower, upper, space, class.
+    const auto added = AppendNamedStruct(*module, "dx.types.ResBind", {1, 1, 1, 4});
+    if (!added)
+        return std::unexpected(added.error());
+
+    const auto rewritten = WriteBitstream(*module);
+    if (!rewritten)
+        return std::unexpected(rewritten.error());
+
+    const auto assembled = AssembleProgram(parts, header, *rewritten);
+    if (!assembled)
+        return std::unexpected(assembled.error());
+    return SignContainer(*assembled);
+}
+
 Result<std::string> DumpContainerBlocks(const std::vector<std::uint8_t>& source)
 {
     const std::vector<Part> parts = ReadParts(source);
