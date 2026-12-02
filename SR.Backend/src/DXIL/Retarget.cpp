@@ -359,18 +359,22 @@ Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8
     const auto bitcode = std::span<const std::uint8_t>(program->body)
                              .subspan(8 + header.bitcodeOffset, header.bitcodeSize);
 
-    // A console shader that writes through a raw address cannot be retargeted by
-    // rewriting it: the address is a GPU virtual address read out of the resource,
-    // and no dx.op store takes one. Refusing here names the call and its address
-    // source, which is what a VA-to-handle binding map would have to answer.
+    // A console shader that reads or writes through a raw address cannot be
+    // retargeted by rewriting it: the address is a GPU virtual address read out of
+    // the resource, and no dx.op load or store takes one. Refusing here names the
+    // call and its address source, which is what a VA-to-handle binding map would
+    // have to answer.
     const auto parsed = ParseModule(bitcode);
     if (!parsed)
         return std::unexpected(parsed.error());
 
     for (const DxilFunction& function : parsed->functions)
     {
-        const auto isConsoleStore = function.name.rfind("xbox.global_store", 0) == 0;
-        if (!isConsoleStore)
+        // Every console memory intrinsic takes a raw GPU virtual address: the stores
+        // and the loads alike. The PC validator knows neither the names nor the
+        // anonymous struct they return, so the module cannot be signed until they
+        // are rewritten against the layer's table.
+        if (function.name.rfind("xbox.", 0) != 0)
             continue;
 
         // The rewrite itself needs the module rewriter - value numbering, def-use
@@ -378,11 +382,12 @@ Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8
         // contract the layer supplies and what would be done with it. Naming the
         // indices is deliberate: it shows the table the pass would read is in the
         // caller's hands, and it is what a diagnostic needs to be actionable.
+        const bool isStore = function.name.find("store") != std::string::npos;
         const bool hasTable = options.vaBinding.tableCapacity != 0 && options.vaBinding.uavCapacity != 0;
         std::string message =
-            "console global store needs a VA binding map: the module calls '" + function.name +
+            std::string("console global ") + (isStore ? "store" : "load") + " needs a VA binding map: the module calls '" + function.name +
             "', whose i64 operand is a raw GPU virtual address read through the resource handle, and no "
-            "dx.op store can address one";
+            "dx.op " + (isStore ? "store" : "load") + " can address one";
         if (hasTable)
         {
             message += "; the layer supplied the table (SRV root " +
@@ -398,7 +403,16 @@ Result<std::vector<std::uint8_t>> RetargetContainer(const std::vector<std::uint8
     if (!retargeted)
         return std::unexpected(retargeted.error());
 
-    return AssembleProgram(parts, header, *retargeted);
+    const auto assembled = AssembleProgram(parts, header, *retargeted);
+    if (!assembled)
+        return std::unexpected(assembled.error());
+
+    // D3D12 checks the digest in the header before it reads a single part, and the
+    // digest is not the MD5 the assembler writes: only dxil.dll produces the value
+    // the runtime accepts. Signing also runs the validator, which is what turns a
+    // module carrying constructs DXIL does not define into a diagnostic here
+    // rather than a corrupt-shader error in the runtime.
+    return SignContainer(*assembled);
 }
 
 } // namespace SR::Backend::DXIL

@@ -133,9 +133,11 @@ offset 0x100        = 0               ; a store outside baseVa + sizeBytes
 ## What is implemented
 
 Nothing of the pass itself yet. `SR-DXIL-032` still refuses the store, and it names
-the call. What exists is the rewriter the pass needs: `Rewrite.cpp` reads every
-record, re-emits them, and inserts instructions with the value numbering shifted
-(`--rewrite`, `--insert-probe`), both verified by `dxil.dll`.
+the call; every `xbox.*` memory intrinsic is refused the same way, loads included,
+because the PC validator knows none of them. What exists is the rewriter the pass
+needs: `Rewrite.cpp` reads every record, re-emits them, and inserts instructions with
+the value numbering shifted (`--rewrite`, `--insert-probe`), both verified by
+`dxil.dll`.
 
 The next pieces, in order: named-struct and `extractvalue` support, the search, then
 the block split for the miss path.
