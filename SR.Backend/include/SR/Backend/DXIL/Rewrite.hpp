@@ -79,6 +79,32 @@ struct InsertedRecord
 // which is what this rewrites; references inside a function do not move.
 [[nodiscard]] Result<unsigned> AppendIntConstant(RewriteModule& module, unsigned typeId, std::uint64_t bits);
 
+// Whether a call to this function type yields a value. A call to a void function does
+// not, and counting it as one moves every later reference by a value.
+[[nodiscard]] bool FunctionTypeReturnsValue(RewriteModule& module, unsigned functionTypeId);
+
+// Append an external function declaration with `functionTypeId`, cloning the linkage
+// and attributes of the declaration `templateValueId`. Returns its value id. Every
+// module value after it moves by one, which this rewrites.
+[[nodiscard]] Result<unsigned> AppendFunctionDeclaration(RewriteModule& module,
+                                                         const std::string& name,
+                                                         unsigned functionTypeId,
+                                                         unsigned templateValueId);
+
+// Remove an external function declaration. Every module value after it moves down.
+[[nodiscard]] Result<void> RemoveFunctionDeclaration(RewriteModule& module, unsigned valueId);
+
+// Append an undef constant of `typeId`.
+[[nodiscard]] Result<void> AppendUndefConstant(RewriteModule& module, unsigned typeId);
+
+// Append a function type and return its id.
+[[nodiscard]] Result<unsigned> AppendFunctionType(RewriteModule& module, unsigned returnType,
+                                                  const std::vector<unsigned>& parameters);
+
+// Append a constant struct with the given element values and return its value id.
+[[nodiscard]] Result<unsigned> AppendStructConstant(RewriteModule& module, unsigned typeId,
+                                                    const std::vector<unsigned>& elements);
+
 // Append a named struct type and return its id. The type block's entry count is bumped
 // with it, because the reader expects every id it can be handed to be defined before the
 // first function.

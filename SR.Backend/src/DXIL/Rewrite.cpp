@@ -412,6 +412,9 @@ Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex, unsig
         if (!DescribeInstruction(entry.record.code, entry.record.values, shape))
             return std::unexpected(MakeError("SR-DXIL-056", "the rewriter cannot decode a function-body record with code " +
                                                                std::to_string(entry.record.code)));
+        if (entry.record.code == 34 && entry.record.values.size() > 2)
+            shape.producesValue =
+                FunctionTypeReturnsValue(module, static_cast<unsigned>(entry.record.values[2]));
 
         if (!placed && instruction >= afterInstruction)
         {
@@ -630,7 +633,8 @@ RewriteBlock* FindChild(RewriteBlock& block, unsigned id)
 // names them. A target below the first instruction - a constant, a global, a function -
 // moves when a constant is appended, so every such distance grows by the same amount;
 // a target inside the function does not, because both ends move together.
-void ShiftConstantReferences(RewriteBlock& body, unsigned delta, unsigned localExtra, unsigned moduleValues)
+void ShiftConstantReferences(RewriteModule& module, RewriteBlock& body, unsigned delta,
+                             unsigned localExtra, unsigned moduleValues)
 {
     if (delta == 0)
         return;
@@ -644,6 +648,9 @@ void ShiftConstantReferences(RewriteBlock& body, unsigned delta, unsigned localE
         InstructionShape shape;
         if (!DescribeInstruction(entry.record.code, entry.record.values, shape))
             continue;
+        if (entry.record.code == 34 && entry.record.values.size() > 2)
+            shape.producesValue =
+                FunctionTypeReturnsValue(module, static_cast<unsigned>(entry.record.values[2]));
 
         for (const unsigned position : shape.absoluteOperands)
         {
@@ -764,6 +771,401 @@ std::vector<unsigned> BodyLocalValues(RewriteModule& module)
     return result;
 }
 
+bool FunctionTypeReturnsValue(RewriteModule& module, unsigned functionTypeId)
+{
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    RewriteBlock* types = moduleBlock ? FindChild(*moduleBlock, 17) : nullptr;
+    if (types == nullptr)
+        return true;
+
+    std::map<unsigned, const RewriteBlock::Entry*> byId;
+    unsigned id = 0;
+    for (const RewriteBlock::Entry& entry : types->entries)
+    {
+        if (entry.isBlock)
+            continue;
+        const unsigned code = entry.record.code;
+        if (code == 1 || code == 19)
+            continue;
+        byId[id++] = &entry;
+    }
+
+    const auto function = byId.find(functionTypeId);
+    if (function == byId.end() || function->second->record.values.size() < 2)
+        return true;
+    const unsigned returnType = static_cast<unsigned>(function->second->record.values[1]);
+    const auto type = byId.find(returnType);
+    if (type == byId.end())
+        return true;
+    return type->second->record.code != 2; // TYPE_CODE_VOID
+}
+
+Result<void> AppendUndefConstant(RewriteModule& module, unsigned typeId)
+{
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    RewriteBlock* block = moduleBlock ? FindChild(*moduleBlock, 11) : nullptr;
+    if (block == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-075", "the module has no constants block"));
+
+    RewriteBlock::Entry setType;
+    setType.isBlock = false;
+    setType.record.code = 1;
+    setType.record.values = {typeId};
+    block->entries.push_back(std::move(setType));
+
+    RewriteBlock::Entry undef;
+    undef.isBlock = false;
+    undef.record.code = 3;
+    block->entries.push_back(std::move(undef));
+
+    std::vector<RewriteBlock*> bodies = FunctionBodies(module);
+    std::vector<unsigned> extras = BodyLocalValues(module);
+    unsigned moduleValues = 0;
+    for (const RewriteBlock::Entry& entry : moduleBlock->entries)
+    {
+        if (!entry.isBlock && (entry.record.code == 7 || entry.record.code == 8))
+            ++moduleValues;
+    }
+    for (std::size_t index = 0; index < bodies.size(); ++index)
+        ShiftConstantReferences(module, *bodies[index], 1,
+                                index < extras.size() ? extras[index] : 0, moduleValues);
+    return {};
+}
+
+Result<unsigned> AppendFunctionType(RewriteModule& module, unsigned returnType,
+                                    const std::vector<unsigned>& parameters)
+{
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    RewriteBlock* types = moduleBlock ? FindChild(*moduleBlock, 17) : nullptr;
+    if (types == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-076", "the module has no type block"));
+
+    unsigned count = 0;
+    for (const RewriteBlock::Entry& entry : types->entries)
+    {
+        if (!entry.isBlock && entry.record.code == 1 && !entry.record.values.empty())
+            count = static_cast<unsigned>(entry.record.values.front());
+    }
+
+    RewriteBlock::Entry record;
+    record.isBlock = false;
+    record.record.code = 21; // function type in this dialect
+    record.record.values.push_back(0);
+    record.record.values.push_back(returnType);
+    for (const unsigned parameter : parameters)
+        record.record.values.push_back(parameter);
+    types->entries.push_back(std::move(record));
+
+    for (RewriteBlock::Entry& entry : types->entries)
+    {
+        if (!entry.isBlock && entry.record.code == 1 && !entry.record.values.empty())
+            entry.record.values.front() = count + 1;
+    }
+    return count;
+}
+
+Result<unsigned> AppendStructConstant(RewriteModule& module, unsigned typeId,
+                                      const std::vector<unsigned>& elements)
+{
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    RewriteBlock* block = moduleBlock ? FindChild(*moduleBlock, 11) : nullptr;
+    if (block == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-077", "the module has no constants block"));
+
+    RewriteBlock::Entry setType;
+    setType.isBlock = false;
+    setType.record.code = 1;
+    setType.record.values = {typeId};
+    block->entries.push_back(std::move(setType));
+
+    RewriteBlock::Entry aggregate;
+    aggregate.isBlock = false;
+    aggregate.record.code = 7;
+    for (const unsigned element : elements)
+        aggregate.record.values.push_back(element);
+    block->entries.push_back(std::move(aggregate));
+
+    std::vector<RewriteBlock*> bodies = FunctionBodies(module);
+    std::vector<unsigned> extras = BodyLocalValues(module);
+    unsigned moduleValues = 0;
+    for (const RewriteBlock::Entry& entry : moduleBlock->entries)
+    {
+        if (!entry.isBlock && (entry.record.code == 7 || entry.record.code == 8))
+            ++moduleValues;
+    }
+    for (std::size_t index = 0; index < bodies.size(); ++index)
+        ShiftConstantReferences(module, *bodies[index], 1,
+                                index < extras.size() ? extras[index] : 0, moduleValues);
+
+    const auto base = ValueBase(module);
+    if (!base)
+        return std::unexpected(base.error());
+    return *base - 1;
+}
+
+Result<unsigned> AppendFunctionDeclaration(RewriteModule& module, const std::string& name,
+                                           unsigned functionTypeId, unsigned templateValueId)
+{
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    if (moduleBlock == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-070", "the module block is missing"));
+
+    RewriteBlock::Entry* templateRecord = nullptr;
+    unsigned valueId = 0;
+    unsigned moduleValues = 0;
+    std::size_t insertAt = moduleBlock->entries.size();
+    for (std::size_t index = 0; index < moduleBlock->entries.size(); ++index)
+    {
+        RewriteBlock::Entry& entry = moduleBlock->entries[index];
+        if (entry.isBlock || (entry.record.code != 7 && entry.record.code != 8))
+            continue;
+        if (entry.record.code == 8 && valueId == templateValueId)
+            templateRecord = &entry;
+        ++moduleValues;
+        ++valueId;
+        insertAt = index + 1;
+    }
+    if (templateRecord == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-071", "the declaration to model the new one on is missing"));
+
+    RewriteBlock::Entry declaration;
+    declaration.isBlock = false;
+    declaration.record = templateRecord->record;
+    declaration.record.values[0] = functionTypeId;
+    if (declaration.record.values.size() > 2)
+        declaration.record.values[2] = 1; // a declaration
+    moduleBlock->entries.insert(moduleBlock->entries.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                                std::move(declaration));
+
+    const unsigned constants = *ValueBase(module) - moduleValues - 1;
+    const std::int32_t threshold = -static_cast<std::int32_t>(constants);
+    const unsigned newId = moduleValues;
+
+    std::vector<RewriteBlock*> bodies = FunctionBodies(module);
+    std::vector<unsigned> extras = BodyLocalValues(module);
+    for (std::size_t bodyIndex = 0; bodyIndex < bodies.size(); ++bodyIndex)
+    {
+        RewriteBlock& body = *bodies[bodyIndex];
+        const std::int32_t extra =
+            static_cast<std::int32_t>(bodyIndex < extras.size() ? extras[bodyIndex] : 0);
+        unsigned instruction = 0;
+        for (RewriteBlock::Entry& entry : body.entries)
+        {
+            if (entry.isBlock)
+                continue;
+            InstructionShape shape;
+            if (!DescribeInstruction(entry.record.code, entry.record.values, shape))
+                continue;
+            if (entry.record.code == 34 && entry.record.values.size() > 2)
+                shape.producesValue =
+                    FunctionTypeReturnsValue(module, static_cast<unsigned>(entry.record.values[2]));
+            for (unsigned position : shape.valueOperands)
+            {
+                if (position >= entry.record.values.size())
+                    continue;
+                const std::int32_t target = static_cast<std::int32_t>(
+                    static_cast<std::uint32_t>(instruction) -
+                    static_cast<std::uint32_t>(entry.record.values[position]));
+                if (target + extra < threshold)
+                    entry.record.values[position] += 1;
+            }
+            for (unsigned position : shape.signedValueOperands)
+            {
+                if (position >= entry.record.values.size())
+                    continue;
+                const std::int64_t distance = DecodeSigned(entry.record.values[position]);
+                const std::int32_t target = static_cast<std::int32_t>(
+                    static_cast<std::uint32_t>(instruction) - static_cast<std::uint32_t>(distance));
+                if (target + extra < threshold)
+                    entry.record.values[position] = EncodeSigned(distance + 1);
+            }
+            for (unsigned position : shape.absoluteOperands)
+            {
+                if (position < entry.record.values.size() &&
+                    entry.record.values[position] >= newId)
+                    entry.record.values[position] += 1;
+            }
+            instruction += shape.producesValue ? 1 : 0;
+        }
+    }
+
+    for (RewriteBlock* body : bodies)
+    {
+        for (RewriteBlock::Entry& entry : body->entries)
+        {
+            if (!entry.isBlock || entry.block->id != 16)
+                continue;
+            for (RewriteBlock::Entry& attachment : entry.block->entries)
+            {
+                if (attachment.isBlock || attachment.record.values.empty())
+                    continue;
+                if (attachment.record.values[0] >= newId)
+                    attachment.record.values[0] += 1;
+            }
+        }
+    }
+
+    if (RewriteBlock* symbols = FindChild(*moduleBlock, 14))
+    {
+        for (RewriteBlock::Entry& entry : symbols->entries)
+        {
+            if (entry.isBlock || entry.record.code != 1 || entry.record.values.empty())
+                continue;
+            if (entry.record.values[0] >= newId)
+                entry.record.values[0] += 1;
+        }
+        RewriteBlock::Entry symbol;
+        symbol.isBlock = false;
+        symbol.record.code = 1;
+        symbol.record.values.push_back(newId);
+        for (const char character : name)
+            symbol.record.values.push_back(static_cast<unsigned char>(character));
+        symbols->entries.push_back(std::move(symbol));
+    }
+
+    if (RewriteBlock* metadata = FindChild(*moduleBlock, 15))
+    {
+        for (RewriteBlock::Entry& entry : metadata->entries)
+        {
+            if (entry.isBlock || entry.record.code != 2 || entry.record.values.size() < 2)
+                continue;
+            if (entry.record.values[1] >= newId)
+                entry.record.values[1] += 1;
+        }
+    }
+
+    return newId;
+}
+
+Result<void> RemoveFunctionDeclaration(RewriteModule& module, unsigned valueId)
+{
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    if (moduleBlock == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-072", "the module block is missing"));
+
+    unsigned id = 0;
+    unsigned moduleValues = 0;
+    long long recordIndex = -1;
+    for (std::size_t index = 0; index < moduleBlock->entries.size(); ++index)
+    {
+        const RewriteBlock::Entry& entry = moduleBlock->entries[index];
+        if (entry.isBlock || (entry.record.code != 7 && entry.record.code != 8))
+            continue;
+        if (id == valueId)
+        {
+            if (entry.record.code != 8)
+                return std::unexpected(MakeError("SR-DXIL-073", "the value to remove is not a function"));
+            recordIndex = static_cast<long long>(index);
+        }
+        ++id;
+        ++moduleValues;
+    }
+    if (recordIndex < 0)
+        return std::unexpected(MakeError("SR-DXIL-074", "the function to remove is missing"));
+
+    moduleBlock->entries.erase(moduleBlock->entries.begin() + recordIndex);
+
+    const unsigned constants = *ValueBase(module) - (moduleValues - 1);
+    const std::int32_t threshold = static_cast<std::int32_t>(valueId) -
+                                   static_cast<std::int32_t>(moduleValues) -
+                                   static_cast<std::int32_t>(constants);
+
+    std::vector<RewriteBlock*> bodies = FunctionBodies(module);
+    std::vector<unsigned> extras = BodyLocalValues(module);
+    for (std::size_t bodyIndex = 0; bodyIndex < bodies.size(); ++bodyIndex)
+    {
+        RewriteBlock& body = *bodies[bodyIndex];
+        const std::int32_t extra =
+            static_cast<std::int32_t>(bodyIndex < extras.size() ? extras[bodyIndex] : 0);
+        unsigned instruction = 0;
+        for (RewriteBlock::Entry& entry : body.entries)
+        {
+            if (entry.isBlock)
+                continue;
+            InstructionShape shape;
+            if (!DescribeInstruction(entry.record.code, entry.record.values, shape))
+                continue;
+            if (entry.record.code == 34 && entry.record.values.size() > 2)
+                shape.producesValue =
+                    FunctionTypeReturnsValue(module, static_cast<unsigned>(entry.record.values[2]));
+            for (unsigned position : shape.valueOperands)
+            {
+                if (position >= entry.record.values.size())
+                    continue;
+                const std::int32_t target = static_cast<std::int32_t>(
+                    static_cast<std::uint32_t>(instruction) -
+                    static_cast<std::uint32_t>(entry.record.values[position]));
+                if (target + extra < threshold)
+                    entry.record.values[position] += 1;
+            }
+            for (unsigned position : shape.signedValueOperands)
+            {
+                if (position >= entry.record.values.size())
+                    continue;
+                const std::int64_t distance = DecodeSigned(entry.record.values[position]);
+                const std::int32_t target = static_cast<std::int32_t>(
+                    static_cast<std::uint32_t>(instruction) - static_cast<std::uint32_t>(distance));
+                if (target + extra < threshold)
+                    entry.record.values[position] = EncodeSigned(distance + 1);
+            }
+            for (unsigned position : shape.absoluteOperands)
+            {
+                if (position < entry.record.values.size() &&
+                    entry.record.values[position] >= valueId)
+                    entry.record.values[position] -= 1;
+            }
+            instruction += shape.producesValue ? 1 : 0;
+        }
+    }
+
+    for (RewriteBlock* body : bodies)
+    {
+        for (RewriteBlock::Entry& entry : body->entries)
+        {
+            if (!entry.isBlock || entry.block->id != 16)
+                continue;
+            for (RewriteBlock::Entry& attachment : entry.block->entries)
+            {
+                if (attachment.isBlock || attachment.record.values.empty())
+                    continue;
+                if (attachment.record.values[0] >= valueId)
+                    attachment.record.values[0] -= 1;
+            }
+        }
+    }
+
+    if (RewriteBlock* symbols = FindChild(*moduleBlock, 14))
+    {
+        for (std::size_t index = 0; index < symbols->entries.size(); ++index)
+        {
+            RewriteBlock::Entry& entry = symbols->entries[index];
+            if (entry.isBlock || entry.record.code != 1 || entry.record.values.empty())
+                continue;
+            if (entry.record.values[0] == valueId)
+            {
+                symbols->entries.erase(symbols->entries.begin() + static_cast<long long>(index));
+                --index;
+                continue;
+            }
+            if (entry.record.values[0] > valueId)
+                entry.record.values[0] -= 1;
+        }
+    }
+
+    if (RewriteBlock* metadata = FindChild(*moduleBlock, 15))
+    {
+        for (RewriteBlock::Entry& entry : metadata->entries)
+        {
+            if (entry.isBlock || entry.record.code != 2 || entry.record.values.size() < 2)
+                continue;
+            if (entry.record.values[1] > valueId)
+                entry.record.values[1] -= 1;
+        }
+    }
+
+    return {};
+}
+
 Result<unsigned> AppendNamedStruct(RewriteModule& module, const std::string& name,
                                    const std::vector<unsigned>& fields)
 {
@@ -843,7 +1245,7 @@ Result<unsigned> AppendIntConstant(RewriteModule& module, unsigned typeId, std::
         }
     }
     for (std::size_t index = 0; index < bodies.size(); ++index)
-        ShiftConstantReferences(*bodies[index], 1, index < extras.size() ? extras[index] : 0, moduleValues);
+        ShiftConstantReferences(module, *bodies[index], 1, index < extras.size() ? extras[index] : 0, moduleValues);
 
     return 0xFFFFFFFFu; // the caller resolves the id through ValueBase when it needs it
 }
