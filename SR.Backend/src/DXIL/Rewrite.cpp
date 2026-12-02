@@ -397,14 +397,9 @@ Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex, unsig
         RewriteBlock::Entry& entry = body.entries[index];
         if (entry.isBlock)
         {
-            // A body's constants block sits before its instructions; the insertion
-            // point is the first entry once the requested instruction is reached,
-            // not the first block.
-            if (!placed && instruction >= afterInstruction)
-            {
-                insertAt = index;
-                placed = true;
-            }
+            // A body's constants block sits before its instructions. It is not an
+            // instruction, so it never carries the insertion point; a record placed
+            // in front of it would land before DECLAREBLOCKS.
             continue;
         }
 
@@ -416,7 +411,7 @@ Result<void> InsertInstructions(RewriteModule& module, unsigned bodyIndex, unsig
             shape.producesValue =
                 FunctionTypeReturnsValue(module, static_cast<unsigned>(entry.record.values[2]));
 
-        if (!placed && instruction >= afterInstruction)
+        if (!placed && instruction >= afterInstruction && entry.record.code != 1)
         {
             insertAt = index;
             placed = true;
@@ -639,6 +634,43 @@ void ShiftConstantReferences(RewriteModule& module, RewriteBlock& body, unsigned
     if (delta == 0)
         return;
 
+    // A body's own constants and its arguments sit between the module's constants
+    // and the instructions. Appending a module constant moves them (and the
+    // instructions) but not the constants already in the module, so an absolute
+    // reference moves only when it names one of the former.
+    unsigned constants = 0;
+    if (RewriteBlock* moduleBlock = FindChild(module.root, 8))
+    {
+        if (RewriteBlock* block = FindChild(*moduleBlock, 11))
+        {
+            for (const RewriteBlock::Entry& constant : block->entries)
+            {
+                if (!constant.isBlock && constant.record.code != 1)
+                    ++constants;
+            }
+        }
+    }
+    const unsigned firstLocal = moduleValues + constants - delta;
+
+    // An aggregate constant names its elements by absolute value id. A body's own
+    // constants move with the instruction region, so an element that names one moves;
+    // an element that names a module constant does not.
+    for (RewriteBlock::Entry& entry : body.entries)
+    {
+        if (!entry.isBlock || entry.block->id != 11)
+            continue;
+        for (RewriteBlock::Entry& record : entry.block->entries)
+        {
+            if (record.isBlock || record.record.code != 7)
+                continue;
+            for (std::uint64_t& value : record.record.values)
+            {
+                if (value >= firstLocal)
+                    value += delta;
+            }
+        }
+    }
+
     unsigned instruction = 0;
     for (RewriteBlock::Entry& entry : body.entries)
     {
@@ -654,7 +686,7 @@ void ShiftConstantReferences(RewriteModule& module, RewriteBlock& body, unsigned
 
         for (const unsigned position : shape.absoluteOperands)
         {
-            if (position < entry.record.values.size() && entry.record.values[position] >= moduleValues)
+            if (position < entry.record.values.size() && entry.record.values[position] >= firstLocal)
                 entry.record.values[position] += delta;
         }
         for (const unsigned position : shape.signedValueOperands)
@@ -989,18 +1021,20 @@ Result<unsigned> AppendFunctionDeclaration(RewriteModule& module, const std::str
         }
     }
 
+    // An aggregate constant in a body names its elements by absolute value id, and
+    // every value below the instruction region moved up with the declaration.
     for (RewriteBlock* body : bodies)
     {
         for (RewriteBlock::Entry& entry : body->entries)
         {
-            if (!entry.isBlock || entry.block->id != 16)
+            if (!entry.isBlock || entry.block->id != 11)
                 continue;
-            for (RewriteBlock::Entry& attachment : entry.block->entries)
+            for (RewriteBlock::Entry& record : entry.block->entries)
             {
-                if (attachment.isBlock || attachment.record.values.empty())
+                if (record.isBlock || record.record.code != 7)
                     continue;
-                if (attachment.record.values[0] >= newId)
-                    attachment.record.values[0] += 1;
+                for (std::uint64_t& value : record.record.values)
+                    value += 1;
             }
         }
     }
@@ -1031,6 +1065,22 @@ Result<unsigned> AppendFunctionDeclaration(RewriteModule& module, const std::str
                 continue;
             if (entry.record.values[1] >= newId)
                 entry.record.values[1] += 1;
+        }
+    }
+
+    // An aggregate constant names its elements by absolute value id, and every
+    // constant moved up when the declaration was inserted.
+    if (RewriteBlock* constants = FindChild(*moduleBlock, 11))
+    {
+        for (RewriteBlock::Entry& entry : constants->entries)
+        {
+            if (entry.isBlock || entry.record.code != 7)
+                continue;
+            for (std::uint64_t& value : entry.record.values)
+            {
+                if (value >= newId)
+                    value += 1;
+            }
         }
     }
 
@@ -1095,8 +1145,10 @@ Result<void> RemoveFunctionDeclaration(RewriteModule& module, unsigned valueId)
                 const std::int32_t target = static_cast<std::int32_t>(
                     static_cast<std::uint32_t>(instruction) -
                     static_cast<std::uint32_t>(entry.record.values[position]));
+                // Removing a function lowers the instruction numbering, so a
+                // reference to a function below the removed id gets one closer.
                 if (target + extra < threshold)
-                    entry.record.values[position] += 1;
+                    entry.record.values[position] -= 1;
             }
             for (unsigned position : shape.signedValueOperands)
             {
@@ -1106,7 +1158,7 @@ Result<void> RemoveFunctionDeclaration(RewriteModule& module, unsigned valueId)
                 const std::int32_t target = static_cast<std::int32_t>(
                     static_cast<std::uint32_t>(instruction) - static_cast<std::uint32_t>(distance));
                 if (target + extra < threshold)
-                    entry.record.values[position] = EncodeSigned(distance + 1);
+                    entry.record.values[position] = EncodeSigned(distance - 1);
             }
             for (unsigned position : shape.absoluteOperands)
             {
@@ -1118,18 +1170,20 @@ Result<void> RemoveFunctionDeclaration(RewriteModule& module, unsigned valueId)
         }
     }
 
+    // An aggregate constant in a body names its elements by absolute value id, and
+    // every value below the instruction region moved down with the declaration.
     for (RewriteBlock* body : bodies)
     {
         for (RewriteBlock::Entry& entry : body->entries)
         {
-            if (!entry.isBlock || entry.block->id != 16)
+            if (!entry.isBlock || entry.block->id != 11)
                 continue;
-            for (RewriteBlock::Entry& attachment : entry.block->entries)
+            for (RewriteBlock::Entry& record : entry.block->entries)
             {
-                if (attachment.isBlock || attachment.record.values.empty())
+                if (record.isBlock || record.record.code != 7)
                     continue;
-                if (attachment.record.values[0] >= valueId)
-                    attachment.record.values[0] -= 1;
+                for (std::uint64_t& value : record.record.values)
+                    value -= 1;
             }
         }
     }
@@ -1163,7 +1217,102 @@ Result<void> RemoveFunctionDeclaration(RewriteModule& module, unsigned valueId)
         }
     }
 
+    // Aggregate constants name their elements by absolute value id, and every
+    // constant moved down when the declaration was removed.
+    if (RewriteBlock* constants = FindChild(*moduleBlock, 11))
+    {
+        for (RewriteBlock::Entry& entry : constants->entries)
+        {
+            if (entry.isBlock || entry.record.code != 7)
+                continue;
+            for (std::uint64_t& value : entry.record.values)
+            {
+                if (value > valueId)
+                    value -= 1;
+            }
+        }
+    }
+
     return {};
+}
+
+Result<unsigned> FindNamedType(RewriteModule& module, const std::string& name)
+{
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    RewriteBlock* types = moduleBlock ? FindChild(*moduleBlock, 17) : nullptr;
+    if (types == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-078", "the module has no type block"));
+
+    unsigned id = 0;
+    bool named = false;
+    std::string pending;
+    for (const RewriteBlock::Entry& entry : types->entries)
+    {
+        if (entry.isBlock)
+            continue;
+        const unsigned code = entry.record.code;
+        if (code == 1)
+            continue;
+        if (code == 19)
+        {
+            pending.assign(entry.record.values.begin(), entry.record.values.end());
+            named = true;
+            continue;
+        }
+        if (code == 20 && named && pending == name)
+            return id;
+        named = false;
+        ++id;
+    }
+    return ~0u;
+}
+
+namespace {
+
+Result<unsigned> AppendTypeRecord(RewriteModule& module, unsigned code,
+                                  std::vector<std::uint64_t> values)
+{
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    RewriteBlock* types = moduleBlock ? FindChild(*moduleBlock, 17) : nullptr;
+    if (types == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-078", "the module has no type block"));
+
+    unsigned count = 0;
+    for (const RewriteBlock::Entry& entry : types->entries)
+    {
+        if (!entry.isBlock && entry.record.code == 1 && !entry.record.values.empty())
+            count = static_cast<unsigned>(entry.record.values.front());
+    }
+
+    RewriteBlock::Entry record;
+    record.isBlock = false;
+    record.record.code = code;
+    record.record.values = std::move(values);
+    types->entries.push_back(std::move(record));
+
+    for (RewriteBlock::Entry& entry : types->entries)
+    {
+        if (!entry.isBlock && entry.record.code == 1 && !entry.record.values.empty())
+            entry.record.values.front() = count + 1;
+    }
+    return count;
+}
+
+} // namespace
+
+Result<unsigned> AppendVectorType(RewriteModule& module, unsigned elementType, unsigned count)
+{
+    return AppendTypeRecord(module, 12, {count, elementType});
+}
+
+Result<unsigned> AppendArrayType(RewriteModule& module, unsigned elementType, unsigned count)
+{
+    return AppendTypeRecord(module, 11, {count, elementType});
+}
+
+Result<unsigned> AppendPointerType(RewriteModule& module, unsigned elementType)
+{
+    return AppendTypeRecord(module, 8, {elementType, 0});
 }
 
 Result<unsigned> AppendNamedStruct(RewriteModule& module, const std::string& name,

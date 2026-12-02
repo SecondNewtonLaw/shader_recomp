@@ -105,6 +105,20 @@ struct InsertedRecord
 [[nodiscard]] Result<unsigned> AppendStructConstant(RewriteModule& module, unsigned typeId,
                                                     const std::vector<unsigned>& elements);
 
+// Find a named struct type by its bitcode name. Returns ~0u when the module has none.
+[[nodiscard]] Result<unsigned> FindNamedType(RewriteModule& module, const std::string& name);
+
+// Append a vector type and return its id.
+[[nodiscard]] Result<unsigned> AppendVectorType(RewriteModule& module, unsigned elementType,
+                                                unsigned count);
+
+// Append an array type and return its id.
+[[nodiscard]] Result<unsigned> AppendArrayType(RewriteModule& module, unsigned elementType,
+                                               unsigned count);
+
+// Append a pointer type in address space 0 and return its id.
+[[nodiscard]] Result<unsigned> AppendPointerType(RewriteModule& module, unsigned elementType);
+
 // Append a named struct type and return its id. The type block's entry count is bumped
 // with it, because the reader expects every id it can be handed to be defined before the
 // first function.
