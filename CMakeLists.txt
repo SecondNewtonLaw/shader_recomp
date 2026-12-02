@@ -359,6 +359,11 @@ if (BUILD_TESTING)
             SR_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/compiled"
             SR_CORPUS_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus"
     )
+    if (WIN32)
+        # The container test creates a compute pipeline state, which is the only
+        # machine check that the retargeted bytecode is what the runtime parses.
+        target_link_libraries(SR.Tests PRIVATE d3d12)
+    endif ()
     catch_discover_tests(SR.Tests)
 endif ()
 

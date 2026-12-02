@@ -8,6 +8,13 @@
 #include <string_view>
 #include <vector>
 
+#if defined(_WIN32)
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d12.h>
+#endif
+
 #include <catch2/catch_test_macros.hpp>
 
 #include "SR/Backend/DXIL/IR.hpp"
@@ -102,6 +109,68 @@ std::optional<SR::IL::Module> LiftLoop()
         return std::nullopt;
     return std::move(*module);
 }
+
+#if defined(_WIN32)
+// What the runtime does with a shader bytecode blob: a device, an empty root
+// signature, and CreateComputePipelineState. A missing device is reported
+// separately so a test skips instead of claiming the container was refused.
+struct PipelineCreation
+{
+    bool deviceAvailable = false;
+    HRESULT result = E_FAIL;
+};
+
+PipelineCreation CreateComputePipeline(const std::vector<std::uint8_t>& container)
+{
+    PipelineCreation creation;
+
+    ID3D12Device* device = nullptr;
+    if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))) ||
+        device == nullptr)
+        return creation;
+    creation.deviceAvailable = true;
+
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC description{};
+    description.Version = D3D_ROOT_SIGNATURE_VERSION_1_0;
+    description.Desc_1_0.NumParameters = 0;
+    description.Desc_1_0.NumStaticSamplers = 0;
+    description.Desc_1_0.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+
+    ID3DBlob* serialized = nullptr;
+    ID3DBlob* errors = nullptr;
+    HRESULT hr = D3D12SerializeVersionedRootSignature(&description, &serialized, &errors);
+    if (errors != nullptr)
+        errors->Release();
+    if (FAILED(hr) || serialized == nullptr)
+    {
+        device->Release();
+        return creation;
+    }
+
+    ID3D12RootSignature* rootSignature = nullptr;
+    hr = device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
+                                     IID_PPV_ARGS(&rootSignature));
+    serialized->Release();
+    if (FAILED(hr) || rootSignature == nullptr)
+    {
+        device->Release();
+        return creation;
+    }
+
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+    pipeline.CS.pShaderBytecode = container.data();
+    pipeline.CS.BytecodeLength = container.size();
+    pipeline.pRootSignature = rootSignature;
+
+    ID3D12PipelineState* state = nullptr;
+    creation.result = device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&state));
+    if (state != nullptr)
+        state->Release();
+    rootSignature->Release();
+    device->Release();
+    return creation;
+}
+#endif
 
 } // namespace
 
@@ -483,6 +552,91 @@ TEST_CASE("a console global store is refused with its own code", "[dxil]")
     REQUIRE(retargeted.error().code == "SR-DXIL-032");
     // The call is named, and so is what the address is.
     REQUIRE(retargeted.error().message.find("xbox.global_store_dwordx4_with_cache") != std::string::npos);
+    REQUIRE(retargeted.error().message.find("raw GPU virtual address") != std::string::npos);
+#endif
+}
+
+TEST_CASE("a retargeted console container creates a D3D12 compute pipeline", "[dxil][d3d12]")
+{
+#if !defined(_WIN32) || !defined(SR_CORPUS_ROOT)
+    SUCCEED("D3D12 creation is verified on Windows with the corpus");
+#else
+    // The console build of a shader with no memory access: nothing in it needs the
+    // VA table, so the retarget produces a module the validator signs. The fixture
+    // is built with the GDK's xdxc and kept beside its source.
+    const auto bytes = ReadFile(std::filesystem::path(SR_CORPUS_ROOT) / "compiled" / "dxil" /
+                                "xbox" / "plain_console.dxil");
+    if (bytes.empty())
+    {
+        SUCCEED("the console fixture is not present");
+        return;
+    }
+
+    const SR::Backend::DXIL::ContainerOptions options;
+    const auto retargeted = SR::Backend::DXIL::RetargetContainer(bytes, options);
+    if (!retargeted)
+    {
+        INFO(SR::ToString(retargeted.error()));
+        // Without dxil.dll the container cannot carry the digest the runtime checks,
+        // so there is nothing to hand D3D12.
+        REQUIRE(retargeted.error().code == "SR-DXIL-030");
+        SUCCEED("dxil.dll is not available to retarget with");
+        return;
+    }
+
+    // The digest is the validator's: the assembler writes zeros and the retarget
+    // must not leave them there, which is exactly the bug this test pins.
+    bool digestWritten = false;
+    for (unsigned index = 0; index < 16; ++index)
+        digestWritten = digestWritten || (*retargeted)[4 + index] != 0;
+    REQUIRE(digestWritten);
+
+    const PipelineCreation creation = CreateComputePipeline(*retargeted);
+    if (!creation.deviceAvailable)
+    {
+        SUCCEED("no D3D12 device is available");
+        return;
+    }
+
+    INFO("CreateComputePipelineState returned 0x" << std::hex << creation.result);
+    REQUIRE(creation.result == S_OK);
+
+    // One flipped byte inside PSV0 invalidates the digest. The runtime must refuse
+    // it: a test that passes on a container the runtime never parsed says nothing.
+    std::vector<std::uint8_t> corrupted = *retargeted;
+    const std::size_t psv = FindPart(corrupted, "PSV0");
+    REQUIRE(psv != 0);
+    corrupted[psv + 8] ^= 0xFF;
+    const PipelineCreation refused = CreateComputePipeline(corrupted);
+    REQUIRE(refused.deviceAvailable);
+    REQUIRE(FAILED(refused.result));
+#endif
+}
+
+TEST_CASE("the title shader's console memory calls are refused by name", "[dxil]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    // shader0 is a real console shader whose memory operands are raw GPU virtual
+    // addresses. Its calls are named xbox.*, which the PC validator does not know
+    // and no dx.op can address, so the retarget refuses with the binding contract
+    // instead of emitting a container the runtime calls corrupt.
+    const auto bytes = ReadFile(std::filesystem::path(SR_CORPUS_ROOT) / "compiled" / "dxil" /
+                                "xbox" / "title_shader0.dxil");
+    if (bytes.empty())
+    {
+        SUCCEED("the title shader fixture is not present");
+        return;
+    }
+
+    const SR::Backend::DXIL::ContainerOptions options;
+    const auto retargeted = SR::Backend::DXIL::RetargetContainer(bytes, options);
+    REQUIRE_FALSE(retargeted.has_value());
+
+    INFO(SR::ToString(retargeted.error()));
+    REQUIRE(retargeted.error().code == "SR-DXIL-032");
+    REQUIRE(retargeted.error().message.find("xbox.global_") != std::string::npos);
     REQUIRE(retargeted.error().message.find("raw GPU virtual address") != std::string::npos);
 #endif
 }
