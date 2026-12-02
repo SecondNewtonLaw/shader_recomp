@@ -178,6 +178,25 @@ Result<std::vector<std::uint8_t>> InsertProbeContainer(const std::vector<std::ui
     return SignContainer(*assembled);
 }
 
+Result<std::string> DumpContainerBlocks(const std::vector<std::uint8_t>& source)
+{
+    const std::vector<Part> parts = ReadParts(source);
+    if (parts.empty())
+        return std::unexpected(Diagnostic::Error("SR-DXIL-043", "the source is not a DXBC container", 0));
+
+    const Part* program = nullptr;
+    ProgramHeader header;
+    if (!LocateProgram(parts, program, header))
+        return std::unexpected(Diagnostic::Error("SR-DXIL-044", "the container has no part holding DXIL bitcode", 0));
+
+    const auto bitcode = std::span<const std::uint8_t>(program->body)
+                             .subspan(8 + header.bitcodeOffset, header.bitcodeSize);
+    const auto module = ReadBitstream(bitcode);
+    if (!module)
+        return std::unexpected(module.error());
+    return DumpBlocks(*module);
+}
+
 Result<std::vector<std::uint8_t>> RewriteContainer(const std::vector<std::uint8_t>& source)
 {
     const std::vector<Part> parts = ReadParts(source);

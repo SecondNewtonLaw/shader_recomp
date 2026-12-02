@@ -46,6 +46,7 @@ constexpr std::uint32_t kBinaryUMax = 39;
 constexpr std::uint32_t kBinaryUMin = 40;
 constexpr std::uint32_t kWaveReadLaneFirstOpcode = 118;
 constexpr std::uint32_t kWaveReadLaneAtOpcode = 117;
+constexpr std::uint32_t kWaveActiveBallotOpcode = 116;
 // BarrierMode (DxilConstants.h): the modes are flags, and a group-wide barrier is a
 // fence plus the thread-group sync.
 constexpr std::uint32_t kBarrierSyncThreadGroup = 0x1;
@@ -760,6 +761,36 @@ private:
                                           "dx.op.barrier", TypeId::Void,
                                           Value::ConstantInt(kBarrierOpcode, TypeId::I32),
                                           Value::ConstantInt(mode, TypeId::I32)));
+                return {};
+            }
+
+            if (instruction.subop == static_cast<std::uint16_t>(IL::IntrinsicId::WaveBallot))
+            {
+                // dx.op.waveActiveBallot returns %dx.types.fouri32 - four words, not a
+                // scalar - so the mask is its first field, read with extractvalue. The
+                // callee carries no overload suffix, unlike every .i32 form.
+                if (instruction.operands.empty())
+                    return std::unexpected(MakeError("SR-DXIL-007", "wave.ballot needs a predicate", 0));
+
+                const auto predicate = Operand(function, instruction.operands[0]);
+                if (!predicate)
+                    return std::unexpected(predicate.error());
+
+                Value condition = *predicate;
+                if (condition.type != TypeId::I1)
+                {
+                    const auto nonZero = Instructions::Compare(InstructionId::ICmp, "ne", condition,
+                                                               Value::ConstantInt(0, condition.type));
+                    m_function->blocks[m_block].instructions.push_back(nonZero);
+                    condition = nonZero;
+                }
+
+                m_program.usesWaveOps = true;
+                const auto ballot = Instructions::Call("dx.op.waveActiveBallot", TypeId::WaveMask,
+                                                       Value::ConstantInt(kWaveActiveBallotOpcode, TypeId::I32),
+                                                       condition);
+                m_function->blocks[m_block].instructions.push_back(ballot);
+                Push(instruction, Instructions::ExtractValue(TypeId::I32, ballot, 0));
                 return {};
             }
 

@@ -45,10 +45,10 @@ enum : unsigned
     kFuncLoad = 20,
     kFuncCmp2 = 28,
     kFuncVSelect = 29,
-    kFuncExtractElt = 26,
-    kFuncInsertElt = 27,
-    kFuncExtractVal = 30,
-    kFuncInsertVal = 33,
+    kFuncExtractElt = 6,
+    kFuncInsertElt = 7,
+    kFuncExtractVal = 26,
+    kFuncInsertVal = 27,
     kFuncCall = 34,
     kFuncSelect = 36,
     kFuncGep = 43,
@@ -478,6 +478,34 @@ Result<std::vector<std::uint8_t>> InsertProbe(std::span<const std::uint8_t> bitc
         return std::unexpected(inserted.error());
 
     return WriteBitstream(*module);
+}
+
+namespace {
+
+void Describe(const RewriteBlock& block, unsigned depth, std::string& out)
+{
+    for (const RewriteBlock::Entry& entry : block.entries)
+    {
+        if (!entry.isBlock)
+            continue;
+        out.append(depth * 2, ' ');
+        out += "block " + std::to_string(entry.block->id) + " (" +
+               std::to_string(entry.block->entries.size()) + " entries)";
+        out += " codes:";
+        for (const RewriteBlock::Entry& item : entry.block->entries)
+            out += item.isBlock ? " [" + std::to_string(item.block->id) + "]" : " " + std::to_string(item.record.code);
+        out += "\n";
+        Describe(*entry.block, depth + 1, out);
+    }
+}
+
+} // namespace
+
+std::string DumpBlocks(const RewriteModule& module)
+{
+    std::string out = "block 0 (" + std::to_string(module.root.entries.size()) + " entries)\n";
+    Describe(module.root, 1, out);
+    return out;
 }
 
 } // namespace SR::Backend::DXIL

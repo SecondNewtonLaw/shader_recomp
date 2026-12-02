@@ -106,6 +106,7 @@ enum : unsigned
     kFuncAlloca = 19,
     kFuncLoad = 20,
     kFuncCmp2 = 28,
+    kFuncExtractVal = 26,
     kFuncGep = 43,
     kFuncCall = 34,
     kFuncStore = 44,
@@ -260,6 +261,12 @@ public:
         case TypeId::SharedSlot:
             // A pointer into the groupshared array, which is address space 3.
             return Pointer(Scalar(TypeId::I32), kGroupsharedSpace);
+        case TypeId::WaveMask:
+            return Struct("dx.types.fouri32",
+                          {Scalar(TypeId::I32), Scalar(TypeId::I32), Scalar(TypeId::I32), Scalar(TypeId::I32)});
+        case TypeId::ResRetI32:
+            return Struct("dx.types.ResRet.i32", {Scalar(TypeId::I32), Scalar(TypeId::I32), Scalar(TypeId::I32),
+                                                   Scalar(TypeId::I32), Scalar(TypeId::I32)});
         }
         return Add(std::move(type));
     }
@@ -1209,6 +1216,14 @@ private:
             PushValue(record, data.operands[0], instructionId);
             PushValue(record, Value::ConstantInt(0, TypeId::I32), instructionId);
             PushValue(record, data.operands[1], instructionId);
+            break;
+        }
+        case InstructionId::ExtractValue:
+        {
+            // EXTRACTVAL: [opval, n x index]
+            code = kFuncExtractVal;
+            PushValue(record, data.operands[0], instructionId);
+            record.push_back(data.operands[1].intBits);
             break;
         }
         case InstructionId::Call:

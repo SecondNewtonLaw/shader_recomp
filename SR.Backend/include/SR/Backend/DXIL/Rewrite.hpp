@@ -69,6 +69,11 @@ struct InsertedRecord
 // reproduces what LLVM accepts before anything is inserted.
 [[nodiscard]] Result<std::vector<std::uint8_t>> RoundTripBitcode(std::span<const std::uint8_t> bitcode);
 
+// The block tree of a module: every block id with the number of its entries, nested.
+// The rewriter's placement decisions hang off this structure, and so does any
+// diagnosis of a module whose records are not where one expects them.
+[[nodiscard]] std::string DumpBlocks(const RewriteModule& module);
+
 // How many values the module has before the first function body: one per global and
 // one per function declaration, then one per constant. Instruction value ids start
 // there, which is what makes an absolute id meaningful.

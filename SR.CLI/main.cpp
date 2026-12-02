@@ -95,6 +95,7 @@ int main(int argc, char** argv)
     std::string dxbcOutput;
     std::string retargetOutput;
     std::string rewriteOutput;
+    bool dumpBlocks = false;
     std::string probeOutput;
     std::string dumpDxilOutput;
     std::uint32_t dxilShaderModel = 60;
@@ -319,6 +320,12 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (argument == "--blocks")
+        {
+            dumpBlocks = true;
+            continue;
+        }
+
         if (argument == "--rewrite" && i + 1 < argc)
         {
             rewriteOutput = argv[++i];
@@ -402,6 +409,19 @@ int main(int argc, char** argv)
         out.write(reinterpret_cast<const char*>(probed->data()), static_cast<std::streamsize>(probed->size()));
         std::cout << "wrote " << probeOutput << ": " << probed->size()
                   << " bytes of container with one inserted instruction\n";
+        return 0;
+    }
+
+    if (dumpBlocks)
+    {
+        // The bitstream's own tree, which is what a rewrite has to reason about.
+        const auto tree = SR::Backend::DXIL::DumpContainerBlocks(bytes);
+        if (!tree)
+        {
+            std::cerr << SR::ToString(tree.error()) << '\n';
+            return 1;
+        }
+        std::cout << *tree;
         return 0;
     }
 

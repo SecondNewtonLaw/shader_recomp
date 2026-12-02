@@ -35,6 +35,10 @@ std::string_view TypeName(TypeId type)
         return "class.RWStructuredBuffer<unsigned int>";
     case TypeId::SharedSlot:
         return "i32";
+    case TypeId::WaveMask:
+        return "dx.types.fouri32";
+    case TypeId::ResRetI32:
+        return "dx.types.ResRet.i32";
     }
     return "void";
 }
@@ -100,6 +104,8 @@ TypeId Instructions::ResultTypeOf(const InstructionData& data)
         // i1 value, and the mixed arms that followed were refused by LLVM as
         // "zext i32 to i32".
         return data.operands.size() < 2 ? TypeId::I1 : data.operands[1].type;
+    case InstructionId::ExtractValue:
+        return data.resultType;
     case InstructionId::Gep:
         // A GEP yields the address it computes, so its type is the base pointer's.
         // Taking it from the field nobody sets made every GEP a void instruction,

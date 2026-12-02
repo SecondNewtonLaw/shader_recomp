@@ -67,6 +67,10 @@ struct ContainerOptions
 // survives the decode and the renumbering still validates.
 [[nodiscard]] Result<std::vector<std::uint8_t>> RewriteContainer(const std::vector<std::uint8_t>& source);
 
+// The DXIL bitstream's block tree for a container: every block id with the number of its
+// entries, nested. Placement decisions hang off this structure.
+[[nodiscard]] Result<std::string> DumpContainerBlocks(const std::vector<std::uint8_t>& source);
+
 // Duplicate one instruction of the container's module and insert it after itself,
 // then sign. This is the rewriter's insertion path under the validator: every
 // reference that follows the insertion has to be shifted or the module is refused.

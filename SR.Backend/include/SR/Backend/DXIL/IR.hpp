@@ -41,6 +41,10 @@ enum class TypeId : std::uint8_t
     Buffer,
     // A pointer into the groupshared array, which lives in address space 3.
     SharedSlot,
+    // The aggregates some dx.op calls return instead of a scalar: %dx.types.fouri32
+    // for a wave mask and %dx.types.ResRet.i32 for a buffer load.
+    WaveMask,
+    ResRetI32,
 };
 
 enum class InstructionId : std::uint16_t
@@ -93,6 +97,8 @@ enum class InstructionId : std::uint16_t
     Call,
     // An address into the groupshared array: a base pointer and an element index.
     Gep,
+    // One field of a dx.op aggregate (code 26, EXTRACTVAL).
+    ExtractValue,
 };
 
 struct InstructionData;
@@ -192,6 +198,18 @@ struct Instructions
         data->extra = std::move(callee);
         data->resultType = result;
         (data->operands.push_back(ToValue(std::forward<Args>(args))), ...);
+        return Instruction(std::move(data));
+    }
+
+    // One field of an aggregate. The field's type is stated because the aggregate's
+    // field types are not visible from the value alone.
+    [[nodiscard]] static Instruction ExtractValue(TypeId result, Value aggregate, std::uint64_t index)
+    {
+        auto data = std::make_shared<InstructionData>();
+        data->id = InstructionId::ExtractValue;
+        data->resultType = result;
+        data->operands.push_back(std::move(aggregate));
+        data->operands.push_back(Value::ConstantInt(index, TypeId::I32));
         return Instruction(std::move(data));
     }
 
