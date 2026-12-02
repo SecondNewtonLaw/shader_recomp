@@ -96,6 +96,7 @@ int main(int argc, char** argv)
     std::string retargetOutput;
     std::string rewriteOutput;
     bool dumpBlocks = false;
+    std::string appendOutput;
     std::string probeOutput;
     std::string dumpDxilOutput;
     std::uint32_t dxilShaderModel = 60;
@@ -320,6 +321,12 @@ int main(int argc, char** argv)
             continue;
         }
 
+        if (argument == "--append-constant" && i + 1 < argc)
+        {
+            appendOutput = argv[++i];
+            continue;
+        }
+
         if (argument == "--blocks")
         {
             dumpBlocks = true;
@@ -409,6 +416,21 @@ int main(int argc, char** argv)
         out.write(reinterpret_cast<const char*>(probed->data()), static_cast<std::streamsize>(probed->size()));
         std::cout << "wrote " << probeOutput << ": " << probed->size()
                   << " bytes of container with one inserted instruction\n";
+        return 0;
+    }
+
+    if (!appendOutput.empty())
+    {
+        const auto probed = SR::Backend::DXIL::AppendConstantProbe(bytes);
+        if (!probed)
+        {
+            std::cerr << SR::ToString(probed.error()) << '\n';
+            return 1;
+        }
+        std::ofstream out(appendOutput, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(probed->data()), static_cast<std::streamsize>(probed->size()));
+        std::cout << "wrote " << appendOutput << ": " << probed->size()
+                  << " bytes of container with one appended constant\n";
         return 0;
     }
 

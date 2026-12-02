@@ -74,6 +74,11 @@ struct InsertedRecord
 // diagnosis of a module whose records are not where one expects them.
 [[nodiscard]] std::string DumpBlocks(const RewriteModule& module);
 
+// Append an integer constant to the module's constant pool, declared over `typeId`.
+// Every instruction's reference to a value below the instruction region moves by one,
+// which is what this rewrites; references inside a function do not move.
+[[nodiscard]] Result<unsigned> AppendIntConstant(RewriteModule& module, unsigned typeId, std::uint64_t bits);
+
 // How many values the module has before the first function body: one per global and
 // one per function declaration, then one per constant. Instruction value ids start
 // there, which is what makes an absolute id meaningful.

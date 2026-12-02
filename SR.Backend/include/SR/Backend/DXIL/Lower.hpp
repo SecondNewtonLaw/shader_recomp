@@ -71,6 +71,11 @@ struct ContainerOptions
 // entries, nested. Placement decisions hang off this structure.
 [[nodiscard]] Result<std::string> DumpContainerBlocks(const std::vector<std::uint8_t>& source);
 
+// Append an unused i32 constant to the container's module and sign it. This is the
+// adder's own proof: appending one value below the instruction region must shift every
+// constant reference, and a module that still validates proves the shift is right.
+[[nodiscard]] Result<std::vector<std::uint8_t>> AppendConstantProbe(const std::vector<std::uint8_t>& source);
+
 // Duplicate one instruction of the container's module and insert it after itself,
 // then sign. This is the rewriter's insertion path under the validator: every
 // reference that follows the insertion has to be shifted or the module is refused.

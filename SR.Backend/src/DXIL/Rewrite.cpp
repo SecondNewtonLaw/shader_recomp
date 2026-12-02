@@ -482,6 +482,63 @@ Result<std::vector<std::uint8_t>> InsertProbe(std::span<const std::uint8_t> bitc
 
 namespace {
 
+// The constants block's record for an integer literal; the set-type record is the
+// enum's kCstSetType.
+constexpr unsigned kCstInteger = 4;
+
+unsigned RotateSign(std::int64_t value)
+{
+    if (value >= 0)
+        return static_cast<unsigned>(value) << 1;
+    return (static_cast<unsigned>(-value) << 1) | 1u;
+}
+
+RewriteBlock* FindChild(RewriteBlock& block, unsigned id)
+{
+    for (RewriteBlock::Entry& entry : block.entries)
+    {
+        if (entry.isBlock && entry.block->id == id)
+            return entry.block.get();
+    }
+    return nullptr;
+}
+
+// An instruction's value operands are stored as the distance from the instruction that
+// names them. A target below the first instruction - a constant, a global, a function -
+// moves when a constant is appended, so every such distance grows by the same amount;
+// a target inside the function does not, because both ends move together.
+void ShiftConstantReferences(RewriteBlock& body, unsigned delta)
+{
+    if (delta == 0)
+        return;
+
+    unsigned instruction = 0;
+    for (RewriteBlock::Entry& entry : body.entries)
+    {
+        if (entry.isBlock)
+            continue;
+
+        InstructionShape shape;
+        if (!DescribeInstruction(entry.record.code, shape))
+            continue;
+
+        for (unsigned position = 0; position < entry.record.values.size(); ++position)
+        {
+            const bool explicitValue =
+                std::find(shape.valueOperands.begin(), shape.valueOperands.end(), position) != shape.valueOperands.end();
+            if (!explicitValue && position < shape.trailingValuesFrom)
+                continue;
+
+            const std::int64_t target = static_cast<std::int64_t>(instruction) -
+                                        static_cast<std::int64_t>(entry.record.values[position]);
+            if (target < 0)
+                entry.record.values[position] += delta;
+        }
+
+        instruction += shape.producesValue ? 1 : 0;
+    }
+}
+
 void Describe(const RewriteBlock& block, unsigned depth, std::string& out)
 {
     for (const RewriteBlock::Entry& entry : block.entries)
@@ -500,6 +557,35 @@ void Describe(const RewriteBlock& block, unsigned depth, std::string& out)
 }
 
 } // namespace
+
+Result<unsigned> AppendIntConstant(RewriteModule& module, unsigned typeId, std::uint64_t bits)
+{
+    RewriteBlock* moduleBlock = FindChild(module.root, 8);
+    if (moduleBlock == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-054", "the bitstream has no module block"));
+    RewriteBlock* constants = FindChild(*moduleBlock, 11);
+    if (constants == nullptr)
+        return std::unexpected(MakeError("SR-DXIL-060", "the module has no constants block"));
+
+    RewriteBlock::Entry setType;
+    setType.isBlock = false;
+    setType.record.code = kCstSetType;
+    setType.record.values = {typeId};
+    constants->entries.push_back(std::move(setType));
+
+    RewriteBlock::Entry integer;
+    integer.isBlock = false;
+    integer.record.code = kCstInteger;
+    integer.record.values = {RotateSign(static_cast<std::int64_t>(bits))};
+    constants->entries.push_back(std::move(integer));
+
+    // One value was added below the instruction region, so every reference that points
+    // there moves by one.
+    for (RewriteBlock* body : FunctionBodies(module))
+        ShiftConstantReferences(*body, 1);
+
+    return 0xFFFFFFFFu; // the caller resolves the id through ValueBase when it needs it
+}
 
 std::string DumpBlocks(const RewriteModule& module)
 {
