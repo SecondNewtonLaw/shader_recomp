@@ -120,7 +120,8 @@ struct PipelineCreation
     HRESULT result = E_FAIL;
 };
 
-PipelineCreation CreateComputePipeline(const std::vector<std::uint8_t>& container)
+PipelineCreation CreateComputePipeline(const std::vector<std::uint8_t>& container,
+                                        bool vaBinding = false)
 {
     PipelineCreation creation;
 
@@ -130,11 +131,49 @@ PipelineCreation CreateComputePipeline(const std::vector<std::uint8_t>& containe
         return creation;
     creation.deviceAvailable = true;
 
+    // The console bindings the module already names, plus the two the VA pass adds:
+    // space0 b0/t0/u0 and space15 t0/u0..u4095.
+    D3D12_DESCRIPTOR_RANGE srvRange{};
+    srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    srvRange.NumDescriptors = 1;
+    D3D12_DESCRIPTOR_RANGE uavRange{};
+    uavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+    uavRange.NumDescriptors = 1;
+    D3D12_DESCRIPTOR_RANGE tableRange{};
+    tableRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    tableRange.NumDescriptors = 1;
+    tableRange.BaseShaderRegister = 0;
+    tableRange.RegisterSpace = 15;
+    D3D12_DESCRIPTOR_RANGE vaUavRange{};
+    vaUavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+    vaUavRange.NumDescriptors = 4096;
+    vaUavRange.BaseShaderRegister = 0;
+    vaUavRange.RegisterSpace = 15;
+
+    D3D12_ROOT_PARAMETER parameters[5]{};
+    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    parameters[0].Descriptor.ShaderRegister = 0;
+    parameters[0].Descriptor.RegisterSpace = 0;
+    parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[1].DescriptorTable.NumDescriptorRanges = 1;
+    parameters[1].DescriptorTable.pDescriptorRanges = &srvRange;
+    parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[2].DescriptorTable.NumDescriptorRanges = 1;
+    parameters[2].DescriptorTable.pDescriptorRanges = &uavRange;
+    parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[3].DescriptorTable.NumDescriptorRanges = 1;
+    parameters[3].DescriptorTable.pDescriptorRanges = &tableRange;
+    parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[4].DescriptorTable.NumDescriptorRanges = 1;
+    parameters[4].DescriptorTable.pDescriptorRanges = &vaUavRange;
+
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC description{};
     description.Version = D3D_ROOT_SIGNATURE_VERSION_1_0;
-    description.Desc_1_0.NumParameters = 0;
+    description.Desc_1_0.NumParameters = vaBinding ? 5 : 0;
+    description.Desc_1_0.pParameters = vaBinding ? parameters : nullptr;
     description.Desc_1_0.NumStaticSamplers = 0;
-    description.Desc_1_0.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+    description.Desc_1_0.Flags = vaBinding ? D3D12_ROOT_SIGNATURE_FLAG_NONE
+                                           : D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 
     ID3DBlob* serialized = nullptr;
     ID3DBlob* errors = nullptr;
@@ -638,6 +677,94 @@ TEST_CASE("the title shader's console memory calls are refused by name", "[dxil]
     REQUIRE(retargeted.error().code == "SR-DXIL-032");
     REQUIRE(retargeted.error().message.find("xbox.global_") != std::string::npos);
     REQUIRE(retargeted.error().message.find("raw GPU virtual address") != std::string::npos);
+#endif
+}
+
+TEST_CASE("the title shader retargets through its VA binding", "[dxil][d3d12]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    // shader0 reaches memory through raw GPU virtual addresses. With the layer's
+    // binding the pass looks each address up in the range table and stores through
+    // the UAV it names, moving the module to shader model 6.6 for
+    // createHandleFromBinding. The result is signed and the runtime builds it.
+    const auto bytes = ReadFile(std::filesystem::path(SR_CORPUS_ROOT) / "compiled" / "dxil" /
+                                "xbox" / "title_shader0.dxil");
+    if (bytes.empty())
+    {
+        SUCCEED("the title shader fixture is not present");
+        return;
+    }
+
+    SR::Backend::DXIL::ContainerOptions options;
+    options.vaBinding.tableCapacity = 4096;
+    options.vaBinding.uavCapacity = 4096;
+    const auto retargeted = SR::Backend::DXIL::RetargetContainer(bytes, options);
+    if (!retargeted)
+    {
+        INFO(SR::ToString(retargeted.error()));
+        REQUIRE(retargeted.error().code == "SR-DXIL-030");
+        SUCCEED("dxil.dll is not available to retarget with");
+        return;
+    }
+
+    // The container states the shader model the module now needs.
+    const std::size_t part = FindPart(*retargeted, "DXIL");
+    REQUIRE(part != 0);
+    REQUIRE(ReadU32(*retargeted, part + 8) == 0x00050066u);
+
+    const PipelineCreation creation = CreateComputePipeline(*retargeted, true);
+    if (!creation.deviceAvailable)
+    {
+        SUCCEED("no D3D12 device is available");
+        return;
+    }
+    INFO("CreateComputePipelineState returned 0x" << std::hex << creation.result);
+    REQUIRE(creation.result == S_OK);
+#endif
+}
+
+TEST_CASE("the console store shader retargets through its VA binding", "[dxil][d3d12]")
+{
+#if !defined(SR_CORPUS_ROOT)
+    SUCCEED("SR_CORPUS_ROOT is not defined");
+#else
+    // The store shader writes through raw GPU virtual addresses and builds its
+    // values with insertvalue; the pass flattens the chain and stores the dwords
+    // through the UAV the table names.
+    const auto bytes = ReadFile(std::filesystem::path(SR_CORPUS_ROOT) / "compiled" / "dxil" /
+                                "xbox" / "compute_partitioned_header.dxil");
+    if (bytes.empty())
+    {
+        SUCCEED("the console store fixture is not present");
+        return;
+    }
+
+    SR::Backend::DXIL::ContainerOptions options;
+    options.vaBinding.tableCapacity = 4096;
+    options.vaBinding.uavCapacity = 4096;
+    const auto retargeted = SR::Backend::DXIL::RetargetContainer(bytes, options);
+    if (!retargeted)
+    {
+        INFO(SR::ToString(retargeted.error()));
+        REQUIRE(retargeted.error().code == "SR-DXIL-030");
+        SUCCEED("dxil.dll is not available to retarget with");
+        return;
+    }
+
+    const std::size_t part = FindPart(*retargeted, "DXIL");
+    REQUIRE(part != 0);
+    REQUIRE(ReadU32(*retargeted, part + 8) == 0x00050066u);
+
+    const PipelineCreation creation = CreateComputePipeline(*retargeted, true);
+    if (!creation.deviceAvailable)
+    {
+        SUCCEED("no D3D12 device is available");
+        return;
+    }
+    INFO("CreateComputePipelineState returned 0x" << std::hex << creation.result);
+    REQUIRE(creation.result == S_OK);
 #endif
 }
 
