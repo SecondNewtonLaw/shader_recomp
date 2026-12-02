@@ -93,6 +93,23 @@ The details that are easy to get wrong, all of them dxc's:
 - dxc also inserts `dx.op.annotateHandle` (216) with `%dx.types.ResourceProperties`
   after each `createHandleFromBinding`.
 
+## Renumbering: where a new value moves what
+
+The rewriter has two adders and both had to answer "which references move when I add a
+value", and the answer differs by where the value lands in the module's value order
+(globals, then functions, then constants, then instructions):
+
+- **a constant** is appended below the instruction region, so every reference from an
+  instruction to a constant, a global or a function grows by one - and every reference
+  to another instruction does not, because both ends move together;
+- **a function declaration** is appended below the *constants*, so references to
+  functions and globals grow by one, while references to constants and instructions do
+  not. This is the opposite of the constant case and it is easy to get backwards.
+
+Relative index alone distinguishes the three regions only if the constant count is
+known: an instruction's target index `i - distance` is negative for both constants and
+module values, and the boundary between them is `-constantCount`.
+
 ## What is implemented
 
 Nothing of the pass itself yet. `SR-DXIL-032` still refuses the store, and it names
