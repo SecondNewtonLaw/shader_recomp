@@ -11,7 +11,7 @@ rather than guessed.
 | What | Where | Notes |
 |---|---|---|
 | Table | SRV, `space 15`, `t0` | one descriptor in a table, typed `R32G32B32A32_UINT`, `NumElements` 4097 |
-| UAVs | `space 15`, `u0 ... u4095` | one contiguous range, raw buffers (`Format UNKNOWN`, stride 0) |
+| UAVs | `space 15`, `u0 ... u4095` | one contiguous range, typed `R32_UINT` (`BUFFER`, stride 0, `NumElements = bytes / 4`) |
 | Root parameters | appended at `N` and `N+1` | `N` is the title's own parameter count; carried in `ContainerOptions`, never hardcoded |
 
 Handles are created with `createHandleFromBinding` (opcode 217, SM 6.6), not the
@@ -53,12 +53,22 @@ Both `bufferLoad.i32` (68) and `rawBufferLoad.i32` (139) return
 the status. The typed form was chosen for element addressing: one load per entry, no
 byte arithmetic.
 
-`va` is 4-byte aligned, so the byte offset is `(u32)(va - baseVa)` and the x4 form
-writes four contiguous dwords at `+0/+4/+8/+12`. The store itself is
-`dx.op.rawBufferStore.i32` (140), whose record is
-`[handle, index, elementOffset, v0..v3, i8 mask, i32 align]` — note the alignment is an
-`i32` in SM 6.6, not the `i8` the older form used. No fence or barrier is emitted: the
-title's own UAV barriers order the write.
+`va` is 4-byte aligned, so the store's dword index is `(va - baseVa) >> 2`. The store is
+`dx.op.bufferStore.i32` (69), not a raw store: **this runtime removes the device when a
+raw UAV view (`Format UNKNOWN`) is created**, with or without the debug layer, so the
+UAV range is typed `R32_UINT` and addressed in elements.
+
+```llvm
+call void @dx.op.bufferStore.i32(i32 69, %dx.types.Handle %h, i32 %index, i32 undef,
+                                 i32 %value, i32 %value, i32 %value, i32 %value, i8 15)
+```
+
+dxc replicates the value into all four components and writes mask 15 even for a single
+dword; the harness result is exactly one dword per store, so that shape is kept. The x4
+form is four stores at `index + 0..3`. No fence or barrier is emitted: the title's own
+UAV barriers order the write.
+
+The resource metadata names the element type `%class.RWBuffer<unsigned int>`.
 
 The miss path is a branch: the store is skipped when no entry covers the address, so
 the block splits and the continuation becomes a new block.
@@ -109,6 +119,16 @@ value", and the answer differs by where the value lands in the module's value or
 Relative index alone distinguishes the three regions only if the constant count is
 known: an instruction's target index `i - distance` is negative for both constants and
 module values, and the boundary between them is `-constantCount`.
+
+## Acceptance, measured by the layer
+
+`apps/vastore` on WARP, with the debug layer and with GPU-based validation plus DRED:
+
+```
+offset 0x10         = 0xDEADBEEF      ; the covered store
+offset 0x20 .. 0x2C = 1, 2, 3, 4      ; the x4 form
+offset 0x100        = 0               ; a store outside baseVa + sizeBytes
+```
 
 ## What is implemented
 
