@@ -205,6 +205,14 @@ bool DescribeInstruction(unsigned code, const std::vector<std::uint64_t>& values
     case 8: // SHUFFLEVECTOR: [v1, v2, mask]
         shape.valueOperands = {0, 1, 2};
         break;
+    case 29: // select: [true, false, condition]; a vector form adds the types
+        if (values.size() == 3)
+            shape.valueOperands = {0, 1, 2};
+        else if (values.size() == 4)
+            shape.valueOperands = {1, 2, 3};
+        else if (values.size() == 5)
+            shape.valueOperands = {1, 2, 4};
+        break;
     case 36: // the obsolete select form: [true, false, condition]
         shape.valueOperands = {0, 1, 2};
         break;
